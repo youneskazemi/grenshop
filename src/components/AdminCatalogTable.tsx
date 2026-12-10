@@ -3,9 +3,14 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { MagnifyingGlass, Sparkle, X } from "@phosphor-icons/react";
 import { useTranslations } from "next-intl";
+import { BrandMark } from "@/components/BrandMark";
 import type { FulfillmentMode, ProductCategory } from "@/db/schema";
 import type { PriceActionSchema } from "@/lib/admin-catalog";
 import { formatPriceUsdt } from "@/lib/format";
+import {
+  classifyProduct,
+  isSafeImageUrl,
+} from "@/lib/product-catalog-meta";
 import type { z } from "zod";
 
 export interface AdminCatalogRow {
@@ -18,6 +23,7 @@ export interface AdminCatalogRow {
   fulfillmentMode: string;
   active: boolean;
   featured: boolean;
+  imageUrl: string | null;
   externalStock: number | null;
 }
 
@@ -70,6 +76,8 @@ export function AdminCatalogTable({
   const [bulkFeatured, setBulkFeatured] = useState<"" | "true" | "false">("");
   const [bulkPriceMode, setBulkPriceMode] = useState<PriceMode>("");
   const [bulkPriceValue, setBulkPriceValue] = useState("");
+  const [bulkImageMode, setBulkImageMode] = useState<"" | "set" | "clear">("");
+  const [bulkImageUrl, setBulkImageUrl] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
 
   // Prune any selected IDs that are no longer in the catalog.
@@ -267,6 +275,8 @@ export function AdminCatalogTable({
     setBulkFeatured("");
     setBulkPriceMode("");
     setBulkPriceValue("");
+    setBulkImageMode("");
+    setBulkImageUrl("");
   };
 
   const submitBulkPatch = async (payload: {
@@ -275,6 +285,7 @@ export function AdminCatalogTable({
     category?: ProductCategory;
     fulfillmentMode?: FulfillmentMode;
     priceAction?: z.infer<typeof PriceActionSchema>;
+    imageUrl?: string | null;
   }) => {
     if (selectedIds.size === 0) return;
 
@@ -317,12 +328,22 @@ export function AdminCatalogTable({
       category?: ProductCategory;
       fulfillmentMode?: FulfillmentMode;
       priceAction?: z.infer<typeof PriceActionSchema>;
+      imageUrl?: string | null;
     } = {};
 
     if (bulkCategory) payload.category = bulkCategory;
     if (bulkDelivery) payload.fulfillmentMode = bulkDelivery;
     if (bulkFeatured === "true") payload.featured = true;
     if (bulkFeatured === "false") payload.featured = false;
+    if (bulkImageMode === "clear") {
+      payload.imageUrl = null;
+    } else if (bulkImageMode === "set") {
+      if (!isSafeImageUrl(bulkImageUrl)) {
+        onError(t("bulkInvalidImageUrl"));
+        return;
+      }
+      payload.imageUrl = bulkImageUrl.trim();
+    }
 
     if (bulkPriceMode) {
       const numeric = Number(bulkPriceValue);
@@ -366,7 +387,8 @@ export function AdminCatalogTable({
     bulkCategory !== "" ||
     bulkDelivery !== "" ||
     bulkFeatured !== "" ||
-    bulkPriceMode !== "";
+    bulkPriceMode !== "" ||
+    bulkImageMode !== "";
 
   const formatCategory = (cat: string) => {
     if (cat === "gift_cards") return t("catGiftCards");
@@ -638,7 +660,7 @@ export function AdminCatalogTable({
               </select>
             </div>
 
-            <div className="space-y-1 lg:col-span-2">
+            <div className="space-y-1 sm:col-span-2 lg:col-span-3">
               <label
                 htmlFor="bulk-price-mode"
                 className="block text-[11px] font-semibold text-[var(--ink-muted)]"
@@ -685,7 +707,42 @@ export function AdminCatalogTable({
               </div>
             </div>
 
-            <div className="flex items-end">
+            <div className="space-y-1 sm:col-span-2 lg:col-span-4">
+              <label
+                htmlFor="bulk-image-mode"
+                className="block text-[11px] font-semibold text-[var(--ink-muted)]"
+              >
+                {t("bulkImageLabel")}
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <select
+                  id="bulk-image-mode"
+                  value={bulkImageMode}
+                  onChange={(e) => {
+                    setBulkImageMode(e.target.value as "" | "set" | "clear");
+                    if (e.target.value !== "set") setBulkImageUrl("");
+                  }}
+                  className="sm:w-52 min-h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink)]"
+                >
+                  <option value="">{t("bulkNoChange")}</option>
+                  <option value="set">{t("bulkImageSet")}</option>
+                  <option value="clear">{t("bulkImageClear")}</option>
+                </select>
+                {bulkImageMode === "set" && (
+                  <input
+                    type="text"
+                    required
+                    aria-label={t("bulkImageLabel")}
+                    value={bulkImageUrl}
+                    onChange={(e) => setBulkImageUrl(e.target.value)}
+                    placeholder={t("bulkImageUrlPlaceholder")}
+                    className="flex-1 min-h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-mono-code text-xs text-[var(--ink)]"
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-end lg:col-span-2">
               <button
                 type="submit"
                 disabled={bulkBusy || !hasPendingBulkFormField}
@@ -774,33 +831,50 @@ export function AdminCatalogTable({
                       />
                     </td>
                     <td className="px-4 py-3 font-semibold text-[var(--ink)]">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span>{item.titleEn}</span>
-                        {item.featured && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#8B5CF6]/15 text-[var(--violet-ink)] text-[11px] font-semibold">
-                            <Sparkle
-                              size={11}
-                              weight="fill"
-                              aria-hidden="true"
-                            />
-                            <span>{t("featuredBadge")}</span>
-                          </span>
+                      <div className="flex items-start gap-2.5">
+                        {item.imageUrl ? (
+                          <img
+                            src={item.imageUrl}
+                            alt=""
+                            className="size-7 rounded-md object-cover border border-[var(--border)] shrink-0 mt-0.5 bg-[var(--surface-subtle)]"
+                          />
+                        ) : (
+                          <BrandMark
+                            brandId={classifyProduct(item).brandId}
+                            size="sm"
+                            className="mt-0.5"
+                          />
                         )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>{item.titleEn}</span>
+                            {item.featured && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#8B5CF6]/15 text-[var(--violet-ink)] text-[11px] font-semibold">
+                                <Sparkle
+                                  size={11}
+                                  weight="fill"
+                                  aria-hidden="true"
+                                />
+                                <span>{t("featuredBadge")}</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-mono-code text-xs text-[var(--ink-muted)] font-normal">
+                            {item.slug}
+                          </div>
+                          {item.slug.startsWith("canboso-") &&
+                            item.descriptionEn !== item.titleEn && (
+                              <details className="text-sm font-normal text-[var(--ink-muted)]">
+                                <summary className="min-h-11 cursor-pointer content-center">
+                                  {t("reviewDescription")}
+                                </summary>
+                                <p className="max-h-60 max-w-sm overflow-auto whitespace-pre-wrap break-words">
+                                  {item.descriptionEn}
+                                </p>
+                              </details>
+                            )}
+                        </div>
                       </div>
-                      <div className="font-mono-code text-xs text-[var(--ink-muted)] font-normal">
-                        {item.slug}
-                      </div>
-                      {item.slug.startsWith("canboso-") &&
-                        item.descriptionEn !== item.titleEn && (
-                          <details className="text-sm font-normal text-[var(--ink-muted)]">
-                            <summary className="min-h-11 cursor-pointer content-center">
-                              {t("reviewDescription")}
-                            </summary>
-                            <p className="max-h-60 max-w-sm overflow-auto whitespace-pre-wrap break-words">
-                              {item.descriptionEn}
-                            </p>
-                          </details>
-                        )}
                     </td>
                     <td className="px-4 py-3 text-[var(--ink-muted)]">
                       {formatCategory(item.category)}

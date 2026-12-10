@@ -7,6 +7,7 @@ import {
   type ProductCategory,
 } from "@/db/schema";
 import { triggerBackgroundCatalogSyncIfStale } from "@/lib/catalog-sync";
+import { classifyProduct } from "@/lib/product-catalog-meta";
 
 export interface ProductWithStock {
   id: string;
@@ -26,6 +27,8 @@ export interface ProductWithStock {
   deliveryEstimatePt: string;
   active: boolean;
   featured: boolean;
+  imageUrl: string | null;
+  supplierSold: number | null;
   availableStock: number | null;
 }
 
@@ -84,6 +87,8 @@ export async function listProductsWithStock(filters?: {
       deliveryEstimatePt: products.deliveryEstimatePt,
       active: products.active,
       featured: products.featured,
+      imageUrl: products.imageUrl,
+      supplierSold: products.supplierSold,
       externalStock: products.externalStock,
       availableCount: sql<number>`coalesce(sum(case when ${codeInventory.status} = 'available' then 1 else 0 end), 0)::int`,
     })
@@ -123,6 +128,8 @@ export async function getProductBySlugWithStock(
       deliveryEstimatePt: products.deliveryEstimatePt,
       active: products.active,
       featured: products.featured,
+      imageUrl: products.imageUrl,
+      supplierSold: products.supplierSold,
       externalStock: products.externalStock,
       availableCount: sql<number>`coalesce(sum(case when ${codeInventory.status} = 'available' then 1 else 0 end), 0)::int`,
     })
@@ -139,4 +146,19 @@ export async function getProductBySlugWithStock(
     availableStock:
       rest.fulfillmentMode === "instant_code" ? availableCount : externalStock,
   };
+}
+
+export async function listSiblingProductsByBrand(
+  product: ProductWithStock
+): Promise<ProductWithStock[]> {
+  const targetBrandId = classifyProduct(product).brandId;
+  const allActive = await listProductsWithStock();
+  return allActive
+    .filter((p) => classifyProduct(p).brandId === targetBrandId)
+    .sort((a, b) => {
+      const aInStock = a.availableStock === null || a.availableStock > 0;
+      const bInStock = b.availableStock === null || b.availableStock > 0;
+      if (aInStock !== bInStock) return aInStock ? -1 : 1;
+      return a.priceCents - b.priceCents || a.titleEn.localeCompare(b.titleEn);
+    });
 }

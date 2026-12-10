@@ -98,6 +98,8 @@ export const products = pgTable("products", {
   deliveryEstimatePt: text("delivery_estimate_pt").notNull(),
   active: boolean("active").notNull().default(true),
   featured: boolean("featured").notNull().default(false),
+  imageUrl: text("image_url"),
+  supplierSold: integer("supplier_sold"),
   externalStock: integer("external_stock"),
   stockSyncedAt: timestamp("stock_synced_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),

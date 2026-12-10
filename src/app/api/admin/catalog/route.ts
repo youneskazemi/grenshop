@@ -47,14 +47,21 @@ export async function PATCH(request: NextRequest) {
         );
       }
 
-      const { active, featured, category, fulfillmentMode, priceAction } =
-        parsedBulk.data;
+      const {
+        active,
+        featured,
+        category,
+        fulfillmentMode,
+        priceAction,
+        imageUrl,
+      } = parsedBulk.data;
       if (
         active === undefined &&
         featured === undefined &&
         category === undefined &&
         fulfillmentMode === undefined &&
-        priceAction === undefined
+        priceAction === undefined &&
+        imageUrl === undefined
       ) {
         return NextResponse.json(
           { error: "No fields provided to update" },
@@ -85,6 +92,7 @@ export async function PATCH(request: NextRequest) {
       featured,
       category,
       fulfillmentMode,
+      imageUrl,
     } = parsed.data;
     const updates: Partial<typeof products.$inferInsert> = {};
     if (active !== undefined) updates.active = active;
@@ -92,6 +100,7 @@ export async function PATCH(request: NextRequest) {
     if (featured !== undefined) updates.featured = featured;
     if (category !== undefined) updates.category = category;
     if (fulfillmentMode !== undefined) updates.fulfillmentMode = fulfillmentMode;
+    if (imageUrl !== undefined) updates.imageUrl = imageUrl;
 
     if (Object.keys(updates).length === 0) {
       return NextResponse.json(

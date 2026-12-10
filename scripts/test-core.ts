@@ -3,7 +3,10 @@ import crypto from "node:crypto";
 import { eq, inArray, sql } from "drizzle-orm";
 import { db, pool } from "../src/db";
 import { codeInventory, orders, paymentEvents, products } from "../src/db/schema";
-import { applyBulkCatalogUpdate } from "../src/lib/admin-catalog";
+import {
+  applyBulkCatalogUpdate,
+  SafeImageUrlSchema,
+} from "../src/lib/admin-catalog";
 import { processPaymentWebhookEvent } from "../src/lib/fulfillment/service";
 import { classifyPaidAmount, formatCentsToUsdt } from "../src/lib/payments/helpers";
 import {
@@ -17,6 +20,16 @@ import {
   upsertImportedProducts,
   validatePublicHttpsUrl,
 } from "../src/lib/catalog-import";
+import {
+  buildPageNumbers,
+  classifyProduct,
+  cleanProductTitle,
+  extractAccessType,
+  extractDevices,
+  extractQuota,
+  matchesPriceBucket,
+  parseProductDescription,
+} from "../src/lib/product-catalog-meta";
 
 async function runTests() {
   // 1. Money helpers & amount classification
@@ -341,11 +354,211 @@ async function runTests() {
       .where(inArray(products.id, bulkIds));
     assert.equal(afterClamp[0]?.priceCents, 1);
     assert.equal(afterClamp[1]?.priceCents, 1);
+
+    assert.equal(
+      SafeImageUrlSchema.parse("https://example.com/claude.png"),
+      "https://example.com/claude.png"
+    );
+    assert.equal(
+      SafeImageUrlSchema.parse("/images/claude.png"),
+      "/images/claude.png"
+    );
+    assert.equal(SafeImageUrlSchema.parse(""), null);
+    assert.equal(SafeImageUrlSchema.parse(null), null);
+    assert.equal(
+      SafeImageUrlSchema.safeParse("javascript:alert(1)").success,
+      false
+    );
+    assert.equal(
+      SafeImageUrlSchema.safeParse("http://example.com/x.png").success,
+      false
+    );
+    assert.equal(
+      SafeImageUrlSchema.safeParse("//evil.com/x.png").success,
+      false
+    );
+
+    await applyBulkCatalogUpdate({
+      productIds: bulkIds,
+      imageUrl: "/images/test-bulk.png",
+    });
+    const afterImageSet = await db
+      .select()
+      .from(products)
+      .where(inArray(products.id, bulkIds));
+    assert.equal(afterImageSet[0]?.imageUrl, "/images/test-bulk.png");
+    assert.equal(afterImageSet[1]?.imageUrl, "/images/test-bulk.png");
+
+    await applyBulkCatalogUpdate({
+      productIds: bulkIds,
+      imageUrl: null,
+    });
+    const afterImageClear = await db
+      .select()
+      .from(products)
+      .where(inArray(products.id, bulkIds));
+    assert.equal(afterImageClear[0]?.imageUrl, null);
+    assert.equal(afterImageClear[1]?.imageUrl, null);
   } finally {
     await db.delete(products).where(inArray(products.id, bulkIds));
   }
 
-  console.log("All core checks passed (money, signatures, DB idempotency, bulk catalog).");
+  // 6. Storefront product classification, title cleanup, price buckets, and pagination
+  assert.equal(
+    cleanProductTitle("💎 LINK GEMINI AI PLUS 6 MONTHS no warranty"),
+    "LINK GEMINI AI PLUS 6 MONTHS no warranty"
+  );
+
+  const gmailTrial = classifyProduct({
+    titleEn: "🔥GMAIL READY TRIAL GPT, YTB PRE, CAPCUT",
+    category: "software_licenses",
+  });
+  assert.equal(gmailTrial.brandId, "gmail");
+  assert.equal(gmailTrial.collection, "cloud_accounts");
+
+  const gmailYt = classifyProduct({
+    titleEn: "Gmail has YouTube trial - 24h login warranty",
+    category: "software_licenses",
+  });
+  assert.equal(gmailYt.brandId, "gmail");
+  assert.equal(gmailYt.collection, "cloud_accounts");
+  assert.equal(gmailYt.warrantyTier, "limited");
+  assert.equal(gmailYt.warrantyLabelEn, "24h warranty");
+
+  const capcut = classifyProduct({
+    titleEn: "🔥 CapCut Pro VIP 3 Months - full warranty",
+    category: "software_licenses",
+  });
+  assert.equal(capcut.brandId, "capcut");
+  assert.equal(capcut.collection, "design_editing");
+  assert.equal(capcut.duration, "3 Months");
+  assert.equal(capcut.warrantyTier, "full");
+
+  const museUltra = classifyProduct({
+    titleEn:
+      "💎 VIP ULTRA 1 PRO. Create unlimited photo videos for 1 day with full warranty",
+    category: "software_licenses",
+  });
+  assert.equal(museUltra.brandId, "muse_ai");
+  assert.equal(museUltra.collection, "ai_media");
+  assert.equal(museUltra.duration, "1 Day");
+  assert.equal(museUltra.warrantyTier, "full");
+
+  const claudeApi = classifyProduct({
+    titleEn: "10M Credit API Claude 1 Month - full warranty",
+    category: "software_licenses",
+  });
+  assert.equal(claudeApi.brandId, "claude");
+  assert.equal(claudeApi.collection, "ai_tools");
+  assert.equal(claudeApi.duration, "1 Month");
+  assert.equal(claudeApi.warrantyTier, "full");
+
+  const kaspersky = classifyProduct({
+    titleEn: "KASPERSKY PLUS + VPN 1 YEAR (300-day warranty)",
+    category: "software_licenses",
+  });
+  assert.equal(kaspersky.brandId, "kaspersky");
+  assert.equal(kaspersky.collection, "vpn_security");
+  assert.equal(kaspersky.duration, "1 Year");
+  assert.equal(kaspersky.warrantyTier, "limited");
+  assert.equal(kaspersky.warrantyLabelEn, "300d warranty");
+
+  const netflix = classifyProduct({
+    titleEn: "Netflix Premium Extra 30 Days full warranty",
+    category: "software_licenses",
+  });
+  assert.equal(netflix.brandId, "netflix");
+  assert.equal(netflix.collection, "streaming");
+  assert.equal(netflix.duration, "30 Days");
+
+  const office = classifyProduct({
+    titleEn: "Key Office 2024 Pro Plus Permanent, 7-day warranty",
+    category: "software_licenses",
+  });
+  assert.equal(office.brandId, "microsoft_365");
+  assert.equal(office.collection, "software_office");
+  assert.equal(office.duration, "Permanent");
+  assert.equal(office.warrantyTier, "limited");
+
+  const steam = classifyProduct({
+    titleEn: "Steam Global $20 Gift Card",
+    category: "gift_cards",
+    denomination: "$20 USD",
+  });
+  assert.equal(steam.brandId, "steam");
+  assert.equal(steam.collection, "gift_cards");
+
+  assert.equal(matchesPriceBucket(199, "under_2"), true);
+  assert.equal(matchesPriceBucket(200, "under_2"), false);
+  assert.equal(matchesPriceBucket(200, "2_to_5"), true);
+  assert.equal(matchesPriceBucket(500, "5_to_15"), true);
+  assert.equal(matchesPriceBucket(1500, "15_plus"), true);
+
+  assert.deepEqual(buildPageNumbers(1, 5), [1, 2, 3, 4, 5]);
+  assert.deepEqual(buildPageNumbers(1, 12), [1, 2, "ellipsis", 12]);
+  assert.deepEqual(buildPageNumbers(6, 12), [
+    1,
+    "ellipsis",
+    5,
+    6,
+    7,
+    "ellipsis",
+    12,
+  ]);
+  assert.deepEqual(buildPageNumbers(12, 12), [1, "ellipsis", 11, 12]);
+
+  // 7. Quota, devices, access type & description parser
+  assert.equal(
+    extractQuota("10M Credit API Claude 1 Month - full warranty"),
+    "10M credits"
+  );
+  assert.equal(
+    extractAccessType(
+      "10M Credit API Claude 1 Month - full warranty",
+      "software_licenses"
+    ),
+    "api_credits"
+  );
+  assert.equal(
+    extractDevices("Meitu SVIP (5 devices) 7-Day full warranty"),
+    "5 devices"
+  );
+  assert.equal(
+    extractQuota("✨ICLOUD SLOT 2TB - 3 Months full warranty"),
+    "2TB"
+  );
+  assert.equal(
+    extractAccessType(
+      "✨ICLOUD SLOT 2TB - 3 Months full warranty",
+      "software_licenses"
+    ),
+    "invite_slot"
+  );
+
+  const parsedApiDesc = parseProductDescription(
+    "Base URL: https://gpt.teamsoclo.site/\nModel: claude-opus-4-6, claude-sonnet-4-6\n⚠️READ THE DESCRIPTION CAREFULLY\n⚠️READ THE DESCRIPTION CAREFULLY\nFormat: Email | Pass | 2FA\nTurn on UK VPN\nDO NOT DELETE 2FA"
+  );
+  assert.equal(parsedApiDesc.deliveryFormat, "Email | Pass | 2FA");
+  assert.equal(parsedApiDesc.apiBaseUrl, "https://gpt.teamsoclo.site/");
+  assert.deepEqual(parsedApiDesc.apiModels, [
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+  ]);
+  assert.equal(parsedApiDesc.vpnRequired, true);
+  assert.equal(
+    parsedApiDesc.warnings.filter((w) =>
+      w.toLowerCase().includes("read the description carefully")
+    ).length,
+    1
+  );
+  assert.equal(
+    parseProductDescription("Turn on UK VPN", true).vpnRequired,
+    false
+  );
+
+  console.log(
+    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata)."
+  );
 }
 
 runTests()

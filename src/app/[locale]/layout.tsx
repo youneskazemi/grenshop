@@ -92,7 +92,7 @@ export default async function LocaleLayout({
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
-      <body className="min-h-screen flex flex-col antialiased">
+      <body suppressHydrationWarning className="min-h-screen flex flex-col antialiased">
         <ThemeProvider>
           <NextIntlClientProvider locale={locale} messages={messages}>
             <SiteHeader locale={locale} sessionUser={sessionUser} />

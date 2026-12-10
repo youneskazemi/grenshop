@@ -2,6 +2,9 @@ import { inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { products } from "@/db/schema";
+import { isSafeImageUrl } from "@/lib/product-catalog-meta";
+
+export { isSafeImageUrl };
 
 export const ProductCategoryEnum = z.enum([
   "gift_cards",
@@ -36,6 +39,17 @@ export const PriceActionSchema = z.discriminatedUnion("mode", [
   }),
 ]);
 
+export const SafeImageUrlSchema = z
+  .union([z.string(), z.null()])
+  .transform((val) => {
+    if (val === null) return null;
+    const trimmed = val.trim();
+    return trimmed === "" ? null : trimmed;
+  })
+  .refine((val) => val === null || isSafeImageUrl(val), {
+    message: "Image URL must be an https:// URL or a relative / path",
+  });
+
 export const SinglePatchCatalogSchema = z.object({
   productId: z.string().min(1),
   active: z.boolean().optional(),
@@ -43,6 +57,7 @@ export const SinglePatchCatalogSchema = z.object({
   featured: z.boolean().optional(),
   category: ProductCategoryEnum.optional(),
   fulfillmentMode: FulfillmentModeEnum.optional(),
+  imageUrl: SafeImageUrlSchema.optional(),
 });
 
 export const BulkPatchCatalogSchema = z.object({
@@ -52,6 +67,7 @@ export const BulkPatchCatalogSchema = z.object({
   category: ProductCategoryEnum.optional(),
   fulfillmentMode: FulfillmentModeEnum.optional(),
   priceAction: PriceActionSchema.optional(),
+  imageUrl: SafeImageUrlSchema.optional(),
 });
 
 export type BulkPatchCatalogInput = z.infer<typeof BulkPatchCatalogSchema>;
@@ -67,6 +83,9 @@ export async function applyBulkCatalogUpdate(
   if (input.category !== undefined) updates.category = input.category;
   if (input.fulfillmentMode !== undefined) {
     updates.fulfillmentMode = input.fulfillmentMode;
+  }
+  if (input.imageUrl !== undefined) {
+    updates.imageUrl = input.imageUrl;
   }
 
   if (input.priceAction) {

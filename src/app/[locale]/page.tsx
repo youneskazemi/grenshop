@@ -1,23 +1,65 @@
 import { getTranslations, setRequestLocale } from "next-intl/server";
-import { CatalogShelf } from "@/components/CatalogShelf";
+import { CatalogShelf, type CatalogInitialParams } from "@/components/CatalogShelf";
 import { NetworkIcon } from "@/components/NetworkIcon";
 import { listProductsWithStock } from "@/lib/catalog";
+import { formatPriceUsdt } from "@/lib/format";
 import { getActivePaymentProviderName } from "@/lib/payments";
+import { classifyProduct } from "@/lib/product-catalog-meta";
 
 export const dynamic = "force-dynamic";
 
+function firstString(
+  val: string | string[] | undefined
+): string | undefined {
+  return Array.isArray(val) ? val[0] : val;
+}
+
 export default async function HomePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ locale: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { locale } = await params;
+  const sp = await searchParams;
   setRequestLocale(locale);
   const tHero = await getTranslations({ locale, namespace: "hero" });
   const tSettle = await getTranslations({ locale, namespace: "settlement" });
 
   const catalogProducts = await listProductsWithStock();
   const isSandbox = getActivePaymentProviderName() === "sandbox";
+
+  const parsedPage = Number(firstString(sp.page));
+  const parsedPerPage = Number(firstString(sp.perPage));
+  const initialParams: CatalogInitialParams = {
+    q: firstString(sp.q),
+    collection: firstString(sp.collection),
+    brand: firstString(sp.brand),
+    price: firstString(sp.price),
+    warranty: firstString(sp.warranty),
+    format: firstString(sp.format),
+    delivery: firstString(sp.delivery),
+    stock: firstString(sp.stock) === "1",
+    sort: firstString(sp.sort),
+    page: Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : undefined,
+    perPage:
+      Number.isFinite(parsedPerPage) && parsedPerPage > 0
+        ? parsedPerPage
+        : undefined,
+  };
+
+  const totalCount = catalogProducts.length;
+  const inStockCount = catalogProducts.filter(
+    (p) => p.availableStock === null || p.availableStock > 0
+  ).length;
+  const brandCount = new Set(
+    catalogProducts.map((p) => classifyProduct(p).brandId)
+  ).size;
+  const minPriceCents =
+    totalCount > 0
+      ? Math.min(...catalogProducts.map((p) => p.priceCents))
+      : null;
 
   return (
     <div>
@@ -34,6 +76,31 @@ export default async function HomePage({
               <p className="text-sm sm:text-base text-gray-300 leading-relaxed">
                 {tHero("subtitle")}
               </p>
+              {totalCount > 0 && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs font-medium text-gray-300 tabular-nums">
+                  <span>{tHero("statsProducts", { count: totalCount })}</span>
+                  <span aria-hidden="true" className="text-gray-600">
+                    ·
+                  </span>
+                  <span>{tHero("statsInStock", { count: inStockCount })}</span>
+                  <span aria-hidden="true" className="text-gray-600">
+                    ·
+                  </span>
+                  <span>{tHero("statsBrands", { count: brandCount })}</span>
+                  {minPriceCents !== null && (
+                    <>
+                      <span aria-hidden="true" className="text-gray-600">
+                        ·
+                      </span>
+                      <span>
+                        {tHero("statsFromPrice", {
+                          price: formatPriceUsdt(minPriceCents),
+                        })}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="hidden sm:flex flex-wrap items-center gap-2 text-xs">
@@ -61,7 +128,12 @@ export default async function HomePage({
       </section>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 space-y-12">
-        <CatalogShelf products={catalogProducts} locale={locale} isSandbox={isSandbox} />
+        <CatalogShelf
+          products={catalogProducts}
+          locale={locale}
+          isSandbox={isSandbox}
+          initialParams={initialParams}
+        />
 
         <section
           aria-labelledby="settlement-heading"

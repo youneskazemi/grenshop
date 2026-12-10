@@ -9,6 +9,7 @@ import {
   type FulfillmentMode,
   type ProductCategory,
 } from "@/db/schema";
+import { isSafeImageUrl } from "@/lib/admin-catalog";
 
 export const CatalogImportItemSchema = z
   .object({
@@ -33,6 +34,14 @@ export const CatalogImportItemSchema = z
     deliveryEstimatePt: z.string().trim().min(2).max(160).optional(),
     featured: z.boolean().default(false),
     stock: z.number().int().min(0).max(1000000).optional(),
+    supplierSold: z.number().int().min(0).optional(),
+    imageUrl: z
+      .string()
+      .trim()
+      .refine((v) => isSafeImageUrl(v), {
+        message: "imageUrl must be an https:// URL or relative / path",
+      })
+      .optional(),
   })
   .refine(
     (item) => item.priceCents !== undefined || item.priceUsd !== undefined,
@@ -49,7 +58,10 @@ const CanbosoFeedSchema = z.object({
     productType: z.enum(["account", "slot", "upgrade_account"]),
     description: z.string().nullish(),
     price: z.object({ amount: z.number(), currency: z.literal("USD") }),
-    availability: z.object({ available: z.number().int() }),
+    availability: z.object({
+      available: z.number().int(),
+      sold: z.number().int().min(0).optional(),
+    }),
     purchaseRequirements: z.record(z.unknown()),
   })).min(1).max(500),
 });
@@ -71,6 +83,8 @@ export interface NormalizedCatalogItem {
   deliveryEstimateEn: string;
   deliveryEstimatePt: string;
   featured: boolean;
+  imageUrl?: string;
+  supplierSold?: number;
   externalStock: number | null;
 }
 
@@ -146,6 +160,7 @@ export function parseCatalogFeed(input: unknown): NormalizedCatalogItem[] {
         descriptionEn: item.description?.trim().slice(0, 4000) || undefined,
         priceUsd: item.price.amount,
         stock: item.availability.available,
+        supplierSold: item.availability.sold,
       }));
     if (eligibleProducts.length === 0) {
       throw new Error("Canboso feed has no products compatible with the current checkout");
@@ -217,6 +232,10 @@ export function parseCatalogFeed(input: unknown): NormalizedCatalogItem[] {
       deliveryEstimateEn: item.deliveryEstimateEn ?? defaultEstimateEn,
       deliveryEstimatePt: item.deliveryEstimatePt ?? defaultEstimatePt,
       featured: item.featured,
+      ...(item.imageUrl ? { imageUrl: item.imageUrl } : {}),
+      ...(item.supplierSold !== undefined
+        ? { supplierSold: item.supplierSold }
+        : {}),
       externalStock: item.stock ?? null,
     };
   });
@@ -330,6 +349,8 @@ export async function upsertImportedProducts(
           deliveryEstimatePt: item.deliveryEstimatePt,
           active: item.source !== "canboso",
           featured: item.featured,
+          imageUrl: item.imageUrl ?? null,
+          supplierSold: item.supplierSold ?? null,
           externalStock: item.externalStock,
           stockSyncedAt: item.externalStock !== null ? syncedAt : null,
         })
@@ -353,6 +374,10 @@ export async function upsertImportedProducts(
               ? and(products.active, eq(products.titleEn, item.titleEn), eq(products.descriptionEn, item.descriptionEn))
               : true,
             featured: item.featured,
+            ...(item.imageUrl !== undefined ? { imageUrl: item.imageUrl } : {}),
+            ...(item.supplierSold !== undefined
+              ? { supplierSold: item.supplierSold }
+              : {}),
             externalStock: item.externalStock,
             stockSyncedAt: item.externalStock !== null ? syncedAt : null,
           },
