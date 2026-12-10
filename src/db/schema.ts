@@ -1,0 +1,221 @@
+import {
+  pgTable,
+  text,
+  integer,
+  boolean,
+  timestamp,
+  jsonb,
+  index,
+} from "drizzle-orm/pg-core";
+
+export const user = pgTable("user", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  emailVerified: boolean("email_verified").notNull().default(false),
+  image: text("image"),
+  role: text("role").notNull().default("customer"),
+  telegramId: text("telegram_id").unique(),
+  telegramUsername: text("telegram_username"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const session = pgTable(
+  "session",
+  {
+    id: text("id").primaryKey(),
+    expiresAt: timestamp("expires_at").notNull(),
+    token: text("token").notNull().unique(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+  },
+  (table) => [index("session_user_id_idx").on(table.userId)]
+);
+
+export const account = pgTable(
+  "account",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: timestamp("access_token_expires_at"),
+    refreshTokenExpiresAt: timestamp("refresh_token_expires_at"),
+    scope: text("scope"),
+    password: text("password"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [index("account_user_id_idx").on(table.userId)]
+);
+
+export const verification = pgTable(
+  "verification",
+  {
+    id: text("id").primaryKey(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [index("verification_identifier_idx").on(table.identifier)]
+);
+
+export type ProductCategory =
+  | "gift_cards"
+  | "software_licenses"
+  | "topup_vouchers";
+
+export type FulfillmentMode = "instant_code" | "manual_queue";
+
+export const products = pgTable("products", {
+  id: text("id").primaryKey(),
+  slug: text("slug").notNull().unique(),
+  category: text("category").$type<ProductCategory>().notNull(),
+  titleEn: text("title_en").notNull(),
+  titlePt: text("title_pt").notNull(),
+  summaryEn: text("summary_en").notNull(),
+  summaryPt: text("summary_pt").notNull(),
+  descriptionEn: text("description_en").notNull(),
+  descriptionPt: text("description_pt").notNull(),
+  region: text("region").notNull(),
+  denomination: text("denomination").notNull(),
+  priceCents: integer("price_cents").notNull(),
+  fulfillmentMode: text("fulfillment_mode").$type<FulfillmentMode>().notNull(),
+  deliveryEstimateEn: text("delivery_estimate_en").notNull(),
+  deliveryEstimatePt: text("delivery_estimate_pt").notNull(),
+  active: boolean("active").notNull().default(true),
+  featured: boolean("featured").notNull().default(false),
+  externalStock: integer("external_stock"),
+  stockSyncedAt: timestamp("stock_synced_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export type UsdtNetwork = "BEP20" | "TRC20" | "ERC20" | "POLYGON";
+export type PaymentProviderName = "sandbox" | "nowpayments";
+export type PaymentStatus =
+  | "pending"
+  | "confirming"
+  | "confirmed"
+  | "underpaid"
+  | "overpaid"
+  | "expired"
+  | "failed";
+export type FulfillmentStatus =
+  | "unfulfilled"
+  | "fulfilled"
+  | "manual_pending"
+  | "failed";
+
+export const orders = pgTable(
+  "orders",
+  {
+    id: text("id").primaryKey(),
+    orderNumber: text("order_number").notNull().unique(),
+    userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
+    customerEmail: text("customer_email").notNull(),
+    productId: text("product_id")
+      .notNull()
+      .references(() => products.id),
+    quantity: integer("quantity").notNull(),
+    unitPriceCents: integer("unit_price_cents").notNull(),
+    totalPriceCents: integer("total_price_cents").notNull(),
+    currency: text("currency").notNull().default("USDT"),
+    network: text("network").$type<UsdtNetwork>().notNull(),
+    paymentProvider: text("payment_provider")
+      .$type<PaymentProviderName>()
+      .notNull(),
+    providerPaymentId: text("provider_payment_id").unique(),
+    payAddress: text("pay_address").notNull(),
+    payAmount: text("pay_amount").notNull(),
+    paymentStatus: text("payment_status")
+      .$type<PaymentStatus>()
+      .notNull()
+      .default("pending"),
+    fulfillmentStatus: text("fulfillment_status")
+      .$type<FulfillmentStatus>()
+      .notNull()
+      .default("unfulfilled"),
+    deliveredPayload: text("delivered_payload"),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    expiresAt: timestamp("expires_at").notNull(),
+    paidAt: timestamp("paid_at"),
+    fulfilledAt: timestamp("fulfilled_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    index("orders_user_id_idx").on(table.userId),
+    index("orders_email_idx").on(table.customerEmail),
+    index("orders_fulfillment_status_idx").on(table.fulfillmentStatus),
+  ]
+);
+
+export const codeInventory = pgTable(
+  "code_inventory",
+  {
+    id: text("id").primaryKey(),
+    productId: text("product_id")
+      .notNull()
+      .references(() => products.id, { onDelete: "cascade" }),
+    codeValue: text("code_value").notNull(),
+    status: text("status")
+      .$type<"available" | "delivered">()
+      .notNull()
+      .default("available"),
+    orderId: text("order_id").references(() => orders.id, {
+      onDelete: "set null",
+    }),
+    deliveredAt: timestamp("delivered_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => [
+    index("code_inventory_product_status_idx").on(table.productId, table.status),
+    index("code_inventory_order_id_idx").on(table.orderId),
+  ]
+);
+
+export const paymentEvents = pgTable(
+  "payment_events",
+  {
+    id: text("id").primaryKey(),
+    orderId: text("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    eventType: text("event_type").notNull(),
+    externalId: text("external_id"),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => [index("payment_events_order_id_idx").on(table.orderId)]
+);
+
+export const catalogFeedConfig = pgTable("catalog_feed_config", {
+  id: text("id").primaryKey(),
+  feedUrl: text("feed_url").notNull(),
+  authHeaderName: text("auth_header_name"),
+  authHeaderValue: text("auth_header_value"),
+  replaceExisting: boolean("replace_existing").notNull().default(false),
+  syncIntervalSeconds: integer("sync_interval_seconds").notNull().default(120),
+  liveCheckoutCheck: boolean("live_checkout_check").notNull().default(true),
+  failClosedOnCheckout: boolean("fail_closed_on_checkout").notNull().default(false),
+  enabled: boolean("enabled").notNull().default(true),
+  lastSyncedAt: timestamp("last_synced_at"),
+  lastSyncStatus: text("last_sync_status").$type<"ok" | "error">(),
+  lastSyncError: text("last_sync_error"),
+  lastImportedCount: integer("last_imported_count"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});

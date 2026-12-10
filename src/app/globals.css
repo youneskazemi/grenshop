@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #F9FAFB;
+  --surface: #FFFFFF;
+  --surface-subtle: #F3F4F6;
+  --ink: #111827;
+  --ink-muted: #4B5563;
+  --border: #E5E7EB;
+  --midnight: #111827;
+  --midnight-surface: #1F2937;
+  --violet-brand: #8B5CF6;
+  --violet-cta: #7C3AED;
+  --violet-cta-hover: #6D28D9;
+  --violet-ink: #5B21B6;
+  --mint: #2DD4BF;
+  --mint-bg: #CCFBF1;
+  --mint-ink: #0F766E;
+  --danger: #DC2626;
+  --danger-bg: #FEE2E2;
+  --warning-ink: #92400E;
+  --warning-bg: #FEF3C7;
+}
+
+.dark {
+  --bg: #111827;
+  --surface: #1F2937;
+  --surface-subtle: #172030;
+  --ink: #F9FAFB;
+  --ink-muted: #9CA3AF;
+  --border: #374151;
+  --midnight: #0B101B;
+  --midnight-surface: #1F2937;
+  --violet-brand: #A78BFA;
+  --violet-cta: #7C3AED;
+  --violet-cta-hover: #8B5CF6;
+  --violet-ink: #C4B5FD;
+  --mint: #2DD4BF;
+  --mint-bg: #134E4A;
+  --mint-ink: #5EEAD4;
+  --danger: #F87171;
+  --danger-bg: #450A0A;
+  --warning-ink: #FCD34D;
+  --warning-bg: #451A03;
+}
+
+html {
+  background-color: var(--bg);
+  color: var(--ink);
+  scroll-behavior: smooth;
+}
+
+body {
+  font-family: var(--font-manrope), system-ui, -apple-system, sans-serif;
+  background-color: var(--bg);
+  color: var(--ink);
+  overflow-x: clip;
+  line-height: 1.55;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-sora), system-ui, -apple-system, sans-serif;
+  letter-spacing: -0.02em;
+}
+
+.font-mono-code {
+  font-family: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background-color: rgba(139, 92, 246, 0.25);
+  color: var(--ink);
+}
+
+input, textarea, select {
+  caret-color: var(--violet-brand);
+}
+
+:focus-visible {
+  outline: 2px solid var(--violet-brand);
+  outline-offset: 2px;
+}
+
+a {
+  text-underline-offset: 3px;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 6px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

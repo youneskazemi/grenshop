@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-09T12:55:00.000Z",
+  "title": "Design System: GrenShop",
+  "extensions": {
+    "colorMeta": {
+      "violet-brand": {
+        "role": "primary",
+        "displayName": "Electric Violet Brand",
+        "canonical": "#8B5CF6",
+        "tonalRamp": ["#2E1065", "#4C1D95", "#5B21B6", "#6D28D9", "#7C3AED", "#8B5CF6", "#A78BFA", "#EDE9FE"]
+      },
+      "violet-cta": {
+        "role": "primary",
+        "displayName": "Accessible Violet Action",
+        "canonical": "#7C3AED",
+        "tonalRamp": ["#2E1065", "#4C1D95", "#5B21B6", "#6D28D9", "#7C3AED", "#8B5CF6", "#C4B5FD", "#F5F3FF"]
+      },
+      "mint-accent": {
+        "role": "secondary",
+        "displayName": "Settlement Mint",
+        "canonical": "#2DD4BF",
+        "tonalRamp": ["#042F2E", "#134E4A", "#115E59", "#0F766E", "#14B8A6", "#2DD4BF", "#5EEAD4", "#CCFBF1"]
+      },
+      "midnight": {
+        "role": "neutral",
+        "displayName": "Midnight Ink & Header",
+        "canonical": "#111827",
+        "tonalRamp": ["#030712", "#0B101B", "#111827", "#1F2937", "#374151", "#4B5563", "#9CA3AF", "#F9FAFB"]
+      },
+      "ground-light": {
+        "role": "neutral",
+        "displayName": "Storefront Ground",
+        "canonical": "#F9FAFB",
+        "tonalRamp": ["#111827", "#374151", "#6B7280", "#9CA3AF", "#D1D5DB", "#E5E7EB", "#F3F4F6", "#F9FAFB"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display (Sora)", "purpose": "Storefront awning H1." },
+      "headline": { "displayName": "Headline (Sora)", "purpose": "Page titles and section headers." },
+      "title": { "displayName": "Title (Sora)", "purpose": "Product card titles and panel headings." },
+      "body": { "displayName": "Body (Manrope)", "purpose": "Product summaries, descriptions, and policies." },
+      "mono": { "displayName": "Mono (JetBrains Mono)", "purpose": "Addresses, order IDs, network tags, and codes." }
+    },
+    "shadows": [],
+    "motion": [
+      { "name": "color-transition", "value": "150ms ease", "purpose": "Border, background, and text color feedback on interactive controls." }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Main USDT buy and checkout submission action.",
+      "html": "<button class=\"ds-btn-primary\">Buy with USDT</button>",
+      "css": ".ds-btn-primary { min-height: 44px; padding: 10px 16px; border-radius: 8px; border: none; background: #7C3AED; color: #FFFFFF; font-weight: 600; font-size: 14px; cursor: pointer; transition: background-color 150ms ease; } .ds-btn-primary:hover { background: #6D28D9; } .ds-btn-primary:focus-visible { outline: 2px solid #8B5CF6; outline-offset: 2px; }"
+    },
+    {
+      "name": "Product Shelf Card",
+      "kind": "card",
+      "refersTo": "card-shelf",
+      "description": "Flat 1px-bordered catalog item displaying category, delivery mode, stock, and USDT price.",
+      "html": "<div class=\"ds-card-shelf\"><div style=\"font-weight:600;color:#111827;\">Steam Global $20 Gift Card</div><div style=\"margin-top:8px;font-weight:700;color:#111827;\">20.50 USDT</div></div>",
+      "css": ".ds-card-shelf { background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 20px; transition: border-color 150ms ease; } .ds-card-shelf:hover { border-color: #8B5CF6; }"
+    },
+    {
+      "name": "Instant Code Badge",
+      "kind": "chip",
+      "refersTo": "badge-instant",
+      "description": "Functional status badge reserved for instant-delivery digital inventory.",
+      "html": "<span class=\"ds-badge-instant\">Instant code</span>",
+      "css": ".ds-badge-instant { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 6px; background: #CCFBF1; color: #0F766E; font-size: 12px; font-weight: 600; }"
+    },
+    {
+      "name": "Search Input",
+      "kind": "input",
+      "description": "Catalog search and checkout email input field.",
+      "html": "<input class=\"ds-input\" placeholder=\"Search digital products\" />",
+      "css": ".ds-input { min-height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #E5E7EB; background: #F9FAFB; color: #111827; font-size: 14px; caret-color: #8B5CF6; } .ds-input:focus-visible { outline: 2px solid #8B5CF6; outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Flagship Shelf & Live Counter",
+    "overview": "GrenShop is a light-first digital goods marketplace grounded in crisp retail clarity and anchored by a dark Midnight header and counter awning. Visitors land directly on live, filterable digital inventory with transparent USDT pricing, stock counts, and network rules rather than marketing hype or decorative chrome.",
+    "keyCharacteristics": [
+      "Light-first retail ground (ground-light) paired with a Midnight (midnight) top counter and navigation bar.",
+      "Brand Violet (violet-brand) reserved for the hexagonal G mark, wordmark accent, focus rings, and interactive hovers; deeper Violet (violet-cta) handles primary actions for WCAG AA button contrast.",
+      "Mint (mint-accent / mint-ink on mint-bg) strictly reserved for verified payment, delivered code vaults, and instant-code availability badges."
+    ],
+    "rules": [
+      { "name": "The Mint Means Settled Rule", "body": "Never use Mint for generic marketing badges or decorative accents. Mint signals only instant-delivery readiness, confirmed settlement, or revealed digital codes.", "section": "colors" },
+      { "name": "The AA Violet Split Rule", "body": "Keep violet-brand for marks, focus rings, and dark-surface highlights, and use violet-cta for filled light-text buttons so interactive controls maintain >=4.5:1 contrast.", "section": "colors" },
+      { "name": "The Data-Only Mono Rule", "body": "Monospace (JetBrains Mono) never serves as a decorative headline style; it appears solely on machine-readable identifiers, network badges, addresses, and digital codes.", "section": "typography" },
+      { "name": "The Border-Not-Shadow Rule", "body": "Cards and panels define their boundary once with a crisp 1px border, shifting border color to violet-brand on interactive hover instead of stacking heavy drop shadows.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do preserve 44px minimum height on every button, tab, link action, and form input.",
+      "Do use tabular-nums and whitespace-nowrap on USDT prices and countdown timers.",
+      "Do verify both light and dark modes meet WCAG 2.1 AA contrast (4.5:1 normal text)."
+    ],
+    "donts": [
+      "Don't place eyebrows or kickers above headings.",
+      "Don't use em dashes, emoji icons, or left-edge colored accent stripes.",
+      "Don't display fabricated statistics, fake customer testimonials, or unverified trust badges."
+    ]
+  }
+}
