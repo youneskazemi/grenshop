@@ -12,3 +12,4 @@ dist/
 .impeccable/hook.cache.json
 *.tsbuildinfo
 next-env.d.ts
+sample_products.json

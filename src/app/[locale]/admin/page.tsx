@@ -74,6 +74,7 @@ export default async function AdminPage({
         priceCents: products.priceCents,
         fulfillmentMode: products.fulfillmentMode,
         active: products.active,
+        featured: products.featured,
         externalStock: products.externalStock,
       })
       .from(products)

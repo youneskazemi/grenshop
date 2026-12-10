@@ -10,6 +10,12 @@ import {
 import { useTranslations } from "next-intl";
 import type { PublicCatalogFeedConfig } from "@/lib/catalog-sync";
 import { formatPriceUsdt } from "@/lib/format";
+import {
+  AdminCatalogTable,
+  type AdminCatalogRow,
+} from "./AdminCatalogTable";
+
+export type { AdminCatalogRow };
 
 export interface AdminOrderRow {
   id: string;
@@ -32,18 +38,6 @@ export interface AdminInventoryRow {
   priceCents: number;
   availableCount: number;
   deliveredCount: number;
-}
-
-export interface AdminCatalogRow {
-  id: string;
-  slug: string;
-  titleEn: string;
-  descriptionEn: string;
-  category: string;
-  priceCents: number;
-  fulfillmentMode: string;
-  active: boolean;
-  externalStock: number | null;
 }
 
 const EXAMPLE_CATALOG_JSON = JSON.stringify(
@@ -993,81 +987,21 @@ export function AdminClient({
             </div>
           </form>
 
-          <section className="space-y-3">
-            <h2 className="text-lg font-bold text-[var(--ink)]">
-              {t("catalogListTitle")} ({catalog.length})
-            </h2>
-            <div className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--surface)]">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-[var(--surface-subtle)] text-[var(--ink)]">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">Product</th>
-                    <th className="px-4 py-3 font-semibold">Category</th>
-                    <th className="px-4 py-3 font-semibold">Price</th>
-                    <th className="px-4 py-3 font-semibold">Stock</th>
-                    <th className="px-4 py-3 font-semibold">Delivery</th>
-                    <th className="px-4 py-3 font-semibold">Status</th>
-                    <th className="px-4 py-3 font-semibold">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border)]">
-                  {catalog.map((item) => (
-                    <tr key={item.id}>
-                      <td className="px-4 py-3 font-semibold text-[var(--ink)]">
-                        <div>{item.titleEn}</div>
-                        <div className="font-mono-code text-xs text-[var(--ink-muted)] font-normal">
-                          {item.slug}
-                        </div>
-                        {item.slug.startsWith("canboso-") && item.descriptionEn !== item.titleEn && (
-                          <details className="text-sm font-normal text-[var(--ink-muted)]">
-                            <summary className="min-h-11 cursor-pointer content-center">
-                              {t("reviewDescription")}
-                            </summary>
-                            <p className="max-h-60 max-w-sm overflow-auto whitespace-pre-wrap break-words">
-                              {item.descriptionEn}
-                            </p>
-                          </details>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">
-                        {item.category}
-                      </td>
-                      <td className="px-4 py-3 tabular-nums font-semibold">
-                        {formatPriceUsdt(item.priceCents)}
-                      </td>
-                      <td className="px-4 py-3 tabular-nums text-[var(--ink-muted)]">
-                        {item.externalStock !== null ? item.externalStock : "-"}
-                      </td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">
-                        {item.fulfillmentMode}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex px-2.5 py-1 rounded-md text-xs font-semibold ${
-                            item.active
-                              ? "bg-[var(--mint-bg)] text-[var(--mint-ink)]"
-                              : "bg-[var(--surface-subtle)] text-[var(--ink-muted)]"
-                          }`}
-                        >
-                          {item.active ? t("statusActive") : t("statusHidden")}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <button
-                          type="button"
-                          disabled={busyId === item.id}
-                          onClick={() => handleToggleActive(item)}
-                          className="min-h-11 px-3.5 rounded-lg border border-[var(--border)] hover:border-[#8B5CF6] text-xs font-semibold text-[var(--ink)] cursor-pointer"
-                        >
-                          {item.active ? t("hideAction") : t("activateAction")}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
+          <AdminCatalogTable
+            catalog={catalog}
+            liveSyncEnabled={Boolean(feedConfig?.enabled)}
+            busyId={busyId}
+            onToggleActive={handleToggleActive}
+            onBulkComplete={async (message) => {
+              await reloadAdminData();
+              setErrorMsg(null);
+              setFeedback(message);
+            }}
+            onError={(message) => {
+              setFeedback(null);
+              setErrorMsg(message);
+            }}
+          />
         </div>
       )}
     </div>

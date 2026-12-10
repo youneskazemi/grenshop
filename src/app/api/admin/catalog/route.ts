@@ -1,16 +1,13 @@
 import { asc, desc, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
-import { z } from "zod";
 import { db } from "@/db";
 import { products } from "@/db/schema";
+import {
+  applyBulkCatalogUpdate,
+  BulkPatchCatalogSchema,
+  SinglePatchCatalogSchema,
+} from "@/lib/admin-catalog";
 import { getServerSession } from "@/lib/auth";
-
-const PatchCatalogSchema = z.object({
-  productId: z.string().min(1),
-  active: z.boolean().optional(),
-  priceCents: z.number().int().positive().max(10000000).optional(),
-  featured: z.boolean().optional(),
-});
 
 export async function GET() {
   const session = await getServerSession();
@@ -40,7 +37,40 @@ export async function PATCH(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const parsed = PatchCatalogSchema.safeParse(body);
+
+    if (body && typeof body === "object" && "productIds" in body) {
+      const parsedBulk = BulkPatchCatalogSchema.safeParse(body);
+      if (!parsedBulk.success) {
+        return NextResponse.json(
+          { error: "Invalid bulk product update payload" },
+          { status: 400 }
+        );
+      }
+
+      const { active, featured, category, fulfillmentMode, priceAction } =
+        parsedBulk.data;
+      if (
+        active === undefined &&
+        featured === undefined &&
+        category === undefined &&
+        fulfillmentMode === undefined &&
+        priceAction === undefined
+      ) {
+        return NextResponse.json(
+          { error: "No fields provided to update" },
+          { status: 400 }
+        );
+      }
+
+      const result = await applyBulkCatalogUpdate(parsedBulk.data);
+      return NextResponse.json({
+        ok: true,
+        updatedCount: result.updatedCount,
+        updatedIds: result.updatedIds,
+      });
+    }
+
+    const parsed = SinglePatchCatalogSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: "Invalid product update payload" },
@@ -48,11 +78,20 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    const { productId, active, priceCents, featured } = parsed.data;
+    const {
+      productId,
+      active,
+      priceCents,
+      featured,
+      category,
+      fulfillmentMode,
+    } = parsed.data;
     const updates: Partial<typeof products.$inferInsert> = {};
     if (active !== undefined) updates.active = active;
     if (priceCents !== undefined) updates.priceCents = priceCents;
     if (featured !== undefined) updates.featured = featured;
+    if (category !== undefined) updates.category = category;
+    if (fulfillmentMode !== undefined) updates.fulfillmentMode = fulfillmentMode;
 
     if (Object.keys(updates).length === 0) {
       return NextResponse.json(

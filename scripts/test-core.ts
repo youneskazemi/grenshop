@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { db, pool } from "../src/db";
 import { codeInventory, orders, paymentEvents, products } from "../src/db/schema";
+import { applyBulkCatalogUpdate } from "../src/lib/admin-catalog";
 import { processPaymentWebhookEvent } from "../src/lib/fulfillment/service";
 import { classifyPaidAmount, formatCentsToUsdt } from "../src/lib/payments/helpers";
 import {
@@ -248,7 +249,103 @@ async function runTests() {
     await db.delete(orders).where(eq(orders.id, testOrderId));
   }
 
-  console.log("All core checks passed (money, signatures, DB idempotency).");
+  // 5. Bulk catalog update (status, category, delivery, featured, price adjustments)
+  const bulkIds = [`prod_bulk_a_${Date.now()}`, `prod_bulk_b_${Date.now()}`];
+  await db.insert(products).values([
+    {
+      id: bulkIds[0],
+      slug: `test-bulk-a-${Date.now()}`,
+      category: "gift_cards",
+      titleEn: "Bulk Test A",
+      titlePt: "Bulk Test A PT",
+      summaryEn: "Summary A",
+      summaryPt: "Resumo A",
+      descriptionEn: "Description A",
+      descriptionPt: "Descricao A",
+      region: "Global",
+      denomination: "$10",
+      priceCents: 1000,
+      fulfillmentMode: "manual_queue",
+      deliveryEstimateEn: "5 min",
+      deliveryEstimatePt: "5 min",
+      active: false,
+      featured: false,
+    },
+    {
+      id: bulkIds[1],
+      slug: `test-bulk-b-${Date.now()}`,
+      category: "gift_cards",
+      titleEn: "Bulk Test B",
+      titlePt: "Bulk Test B PT",
+      summaryEn: "Summary B",
+      summaryPt: "Resumo B",
+      descriptionEn: "Description B",
+      descriptionPt: "Descricao B",
+      region: "Global",
+      denomination: "$20",
+      priceCents: 2000,
+      fulfillmentMode: "manual_queue",
+      deliveryEstimateEn: "5 min",
+      deliveryEstimatePt: "5 min",
+      active: false,
+      featured: false,
+    },
+  ]);
+
+  try {
+    const metaRes = await applyBulkCatalogUpdate({
+      productIds: bulkIds,
+      active: true,
+      featured: true,
+      category: "software_licenses",
+      fulfillmentMode: "instant_code",
+      priceAction: { mode: "adjust_percent", percent: 10 },
+    });
+    assert.equal(metaRes.updatedCount, 2);
+
+    const afterPercent = await db
+      .select()
+      .from(products)
+      .where(inArray(products.id, bulkIds));
+    const mapAfterPercent = new Map(afterPercent.map((r) => [r.id, r]));
+    assert.equal(mapAfterPercent.get(bulkIds[0])?.active, true);
+    assert.equal(mapAfterPercent.get(bulkIds[0])?.featured, true);
+    assert.equal(mapAfterPercent.get(bulkIds[0])?.category, "software_licenses");
+    assert.equal(mapAfterPercent.get(bulkIds[0])?.fulfillmentMode, "instant_code");
+    assert.equal(mapAfterPercent.get(bulkIds[0])?.priceCents, 1100);
+    assert.equal(mapAfterPercent.get(bulkIds[1])?.priceCents, 2200);
+
+    await applyBulkCatalogUpdate({
+      productIds: bulkIds,
+      priceAction: { mode: "adjust_cents", deltaCents: -50 },
+    });
+    const afterDelta = await db
+      .select()
+      .from(products)
+      .where(inArray(products.id, bulkIds));
+    const mapAfterDelta = new Map(afterDelta.map((r) => [r.id, r]));
+    assert.equal(mapAfterDelta.get(bulkIds[0])?.priceCents, 1050);
+    assert.equal(mapAfterDelta.get(bulkIds[1])?.priceCents, 2150);
+
+    await applyBulkCatalogUpdate({
+      productIds: bulkIds,
+      priceAction: { mode: "set_cents", valueCents: 25 },
+    });
+    await applyBulkCatalogUpdate({
+      productIds: bulkIds,
+      priceAction: { mode: "adjust_cents", deltaCents: -100 },
+    });
+    const afterClamp = await db
+      .select()
+      .from(products)
+      .where(inArray(products.id, bulkIds));
+    assert.equal(afterClamp[0]?.priceCents, 1);
+    assert.equal(afterClamp[1]?.priceCents, 1);
+  } finally {
+    await db.delete(products).where(inArray(products.id, bulkIds));
+  }
+
+  console.log("All core checks passed (money, signatures, DB idempotency, bulk catalog).");
 }
 
 runTests()
