@@ -7,11 +7,16 @@ import { codeInventory, orders, products } from "@/db/schema";
 import { getServerSession } from "@/lib/auth";
 import { verifyLiveStockForCheckout } from "@/lib/catalog-sync";
 import { getPaymentProvider } from "@/lib/payments";
+import {
+  createAndPayOrderWithWallet,
+  WalletError,
+} from "@/lib/wallet/service";
 
 const CreateOrderSchema = z.object({
   productId: z.string().min(1),
   quantity: z.number().int().min(1).max(10),
-  network: z.enum(["BEP20", "TRC20", "ERC20", "POLYGON"]),
+  paymentMethod: z.enum(["crypto", "wallet"]).default("crypto"),
+  network: z.enum(["BEP20", "TRC20", "ERC20", "POLYGON"]).optional(),
   customerEmail: z.string().trim().email(),
   idempotencyKey: z.string().min(8).max(128).optional(),
 });
@@ -33,10 +38,34 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { productId, quantity, network, customerEmail } = parsed.data;
+    const { productId, quantity, paymentMethod, customerEmail } = parsed.data;
+    const network = parsed.data.network ?? "BEP20";
     const normalizedEmail = customerEmail.toLowerCase();
     const idempotencyKey =
       parsed.data.idempotencyKey ?? crypto.randomUUID();
+
+    if (paymentMethod === "wallet") {
+      const session = await getServerSession();
+      if (!session?.user) {
+        return NextResponse.json(
+          { error: "Sign in to pay with your wallet balance" },
+          { status: 401 }
+        );
+      }
+
+      const result = await createAndPayOrderWithWallet({
+        userId: session.user.id,
+        customerEmail: normalizedEmail,
+        productId,
+        quantity,
+        idempotencyKey,
+      });
+
+      return NextResponse.json(
+        { order: result.order, balanceAfterCents: result.balanceAfterCents },
+        { status: 201 }
+      );
+    }
 
     const [existingOrder] = await db
       .select()
@@ -135,6 +164,12 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ order: created }, { status: 201 });
   } catch (error) {
+    if (error instanceof WalletError) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: error.status }
+      );
+    }
     console.error("POST /api/orders error:", error);
     return NextResponse.json(
       { error: "Failed to create order" },

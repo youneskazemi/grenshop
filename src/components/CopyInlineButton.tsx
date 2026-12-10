@@ -28,7 +28,7 @@ export function CopyInlineButton({
     <button
       type="button"
       onClick={handleCopy}
-      className="min-h-9 px-2.5 inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] hover:border-[#8B5CF6] text-xs font-semibold text-[var(--ink)] cursor-pointer shrink-0"
+      className="min-h-11 px-3 inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] hover:border-[#8B5CF6] text-xs font-semibold text-[var(--ink)] cursor-pointer shrink-0"
     >
       {copied ? (
         <>

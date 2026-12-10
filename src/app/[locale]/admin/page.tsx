@@ -2,7 +2,13 @@ import { asc, desc, eq, sql } from "drizzle-orm";
 import { getTranslations, setRequestLocale } from "next-intl/server";
 import { AdminClient } from "@/components/AdminClient";
 import { db } from "@/db";
-import { codeInventory, orders, products } from "@/db/schema";
+import {
+  codeInventory,
+  orders,
+  products,
+  user,
+  walletTransactions,
+} from "@/db/schema";
 import { Link } from "@/i18n/navigation";
 import { getServerSession } from "@/lib/auth";
 import { getCatalogFeedConfig, sanitizeFeedConfig } from "@/lib/catalog-sync";
@@ -40,7 +46,14 @@ export default async function AdminPage({
     );
   }
 
-  const [orderRows, inventoryRows, catalogRows, feedConfig] = await Promise.all([
+  const [
+    orderRows,
+    inventoryRows,
+    catalogRows,
+    feedConfig,
+    walletUsers,
+    walletLedger,
+  ] = await Promise.all([
     db
       .select({
         order: orders,
@@ -81,6 +94,34 @@ export default async function AdminPage({
       .from(products)
       .orderBy(desc(products.active), asc(products.titleEn)),
     getCatalogFeedConfig(),
+    db
+      .select({
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        telegramUsername: user.telegramUsername,
+        walletBalanceCents: user.walletBalanceCents,
+      })
+      .from(user)
+      .orderBy(desc(user.walletBalanceCents), desc(user.createdAt))
+      .limit(100),
+    db
+      .select({
+        id: walletTransactions.id,
+        userId: walletTransactions.userId,
+        userEmail: user.email,
+        userName: user.name,
+        type: walletTransactions.type,
+        amountCents: walletTransactions.amountCents,
+        balanceAfterCents: walletTransactions.balanceAfterCents,
+        orderId: walletTransactions.orderId,
+        note: walletTransactions.note,
+        createdAt: walletTransactions.createdAt,
+      })
+      .from(walletTransactions)
+      .innerJoin(user, eq(walletTransactions.userId, user.id))
+      .orderBy(desc(walletTransactions.createdAt))
+      .limit(50),
   ]);
 
   return (
@@ -110,6 +151,11 @@ export default async function AdminPage({
         initialInventory={inventoryRows}
         initialCatalog={catalogRows}
         initialFeedConfig={sanitizeFeedConfig(feedConfig)}
+        initialWalletUsers={walletUsers}
+        initialWalletLedger={walletLedger.map((tx) => ({
+          ...tx,
+          createdAt: tx.createdAt.toISOString(),
+        }))}
       />
     </div>
   );

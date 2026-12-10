@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { eq, inArray, sql } from "drizzle-orm";
 import { db, pool } from "../src/db";
-import { codeInventory, orders, paymentEvents, products } from "../src/db/schema";
+import {
+  codeInventory,
+  orders,
+  paymentEvents,
+  products,
+  user,
+  walletTopups,
+  walletTransactions,
+} from "../src/db/schema";
 import {
   applyBulkCatalogUpdate,
   SafeImageUrlSchema,
@@ -30,6 +38,15 @@ import {
   matchesPriceBucket,
   parseProductDescription,
 } from "../src/lib/product-catalog-meta";
+import {
+  adjustUserWalletBalance,
+  createAndPayOrderWithWallet,
+  createWalletTopup,
+  getUserWalletBalance,
+  processWalletTopupWebhookEvent,
+  refundOrderToWallet,
+  WalletError,
+} from "../src/lib/wallet/service";
 
 async function runTests() {
   // 1. Money helpers & amount classification
@@ -556,8 +573,148 @@ async function runTests() {
     false
   );
 
+  // 8. End-to-end wallet top-up, wallet checkout, refund & admin adjustments
+  const walletUserId = `test_wlt_user_${crypto.randomUUID().slice(0, 8)}`;
+  const walletUserEmail = `${walletUserId}@grenshop.local`;
+  await db.insert(user).values({
+    id: walletUserId,
+    name: "Wallet Test User",
+    email: walletUserEmail,
+    emailVerified: true,
+    role: "customer",
+    walletBalanceCents: 0,
+  });
+
+  let walletOrderId: string | null = null;
+  try {
+    const topup = await createWalletTopup({
+      userId: walletUserId,
+      amountCents: 2500,
+      network: "BEP20",
+      customerEmail: walletUserEmail,
+    });
+    const topupEvent1 = await processWalletTopupWebhookEvent({
+      provider: "sandbox",
+      orderId: topup.id,
+      externalEventId: "wlt_evt_1",
+      status: "confirmed",
+      rawPayload: { test: 1 },
+    });
+    assert.equal(topupEvent1.found, true);
+    assert.equal(topupEvent1.alreadyCredited, false);
+    assert.equal(topupEvent1.creditedAmountCents, 2500);
+    assert.equal(await getUserWalletBalance(walletUserId), 2500);
+
+    const topupEvent2 = await processWalletTopupWebhookEvent({
+      provider: "sandbox",
+      orderId: topup.id,
+      externalEventId: "wlt_evt_2",
+      status: "confirmed",
+      rawPayload: { test: 2 },
+    });
+    assert.equal(topupEvent2.found, true);
+    assert.equal(topupEvent2.alreadyCredited, true);
+    assert.equal(await getUserWalletBalance(walletUserId), 2500);
+
+    const paidWithWallet = await createAndPayOrderWithWallet({
+      userId: walletUserId,
+      customerEmail: walletUserEmail,
+      productId: "prod_steam_20",
+      quantity: 1,
+    });
+    walletOrderId = paidWithWallet.order.id;
+    assert.equal(paidWithWallet.order.paymentStatus, "confirmed");
+    assert.equal(paidWithWallet.order.fulfillmentStatus, "fulfilled");
+    assert.equal(paidWithWallet.order.network, "WALLET");
+    assert.equal(paidWithWallet.balanceAfterCents, 450);
+
+    await assert.rejects(
+      () =>
+        createAndPayOrderWithWallet({
+          userId: walletUserId,
+          customerEmail: walletUserEmail,
+          productId: "prod_steam_20",
+          quantity: 1,
+        }),
+      (err: unknown) =>
+        err instanceof WalletError && /Insufficient wallet balance/.test(err.message)
+    );
+    assert.equal(await getUserWalletBalance(walletUserId), 450);
+
+    const refund1 = await refundOrderToWallet({
+      orderId: walletOrderId,
+      adminUserId: walletUserId,
+      note: "Test refund",
+    });
+    assert.equal(refund1.alreadyRefunded, false);
+    assert.equal(refund1.refundedCents, 2050);
+    assert.equal(await getUserWalletBalance(walletUserId), 2500);
+
+    const refund2 = await refundOrderToWallet({
+      orderId: walletOrderId,
+      adminUserId: walletUserId,
+    });
+    assert.equal(refund2.alreadyRefunded, true);
+    assert.equal(await getUserWalletBalance(walletUserId), 2500);
+
+    const [refundedOrderRow] = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.id, walletOrderId))
+      .limit(1);
+    assert.equal(refundedOrderRow?.paymentStatus, "refunded");
+
+    const creditRes = await adjustUserWalletBalance({
+      userId: walletUserId,
+      type: "admin_credit",
+      amountCents: 500,
+      note: "Bonus credit",
+      createdByUserId: walletUserId,
+      idempotencyKey: `wlt_adj_c_${walletUserId}`,
+    });
+    assert.equal(creditRes.balanceCents, 3000);
+
+    const debitRes = await adjustUserWalletBalance({
+      userId: walletUserId,
+      type: "admin_debit",
+      amountCents: -1000,
+      note: "Adjustment debit",
+      createdByUserId: walletUserId,
+      idempotencyKey: `wlt_adj_d_${walletUserId}`,
+    });
+    assert.equal(debitRes.balanceCents, 2000);
+
+    await assert.rejects(
+      () =>
+        adjustUserWalletBalance({
+          userId: walletUserId,
+          type: "admin_debit",
+          amountCents: -5000,
+          note: "Over-debit",
+          createdByUserId: walletUserId,
+          idempotencyKey: `wlt_adj_over_${walletUserId}`,
+        }),
+      (err: unknown) =>
+        err instanceof WalletError && /Insufficient wallet balance/.test(err.message)
+    );
+  } finally {
+    if (walletOrderId) {
+      await db
+        .update(codeInventory)
+        .set({ status: "available", orderId: null, deliveredAt: null })
+        .where(eq(codeInventory.orderId, walletOrderId));
+      await db.delete(paymentEvents).where(eq(paymentEvents.orderId, walletOrderId));
+      await db.delete(orders).where(eq(orders.id, walletOrderId));
+    }
+    await db
+      .delete(walletTransactions)
+      .where(eq(walletTransactions.userId, walletUserId));
+    await db.delete(walletTopups).where(eq(walletTopups.userId, walletUserId));
+    await db.delete(user).where(eq(user.id, walletUserId));
+  }
+
   console.log(
-    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata)."
+    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata, wallet)."
   );
 }
 

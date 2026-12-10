@@ -8,6 +8,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { routing } from "@/i18n/routing";
 import { getServerSession } from "@/lib/auth";
+import { getUserWalletBalance } from "@/lib/wallet/service";
 import "../globals.css";
 
 const sora = Sora({
@@ -71,6 +72,9 @@ export default async function LocaleLayout({
   setRequestLocale(locale);
   const messages = await getMessages();
   const session = await getServerSession();
+  const walletBalanceCents = session?.user
+    ? await getUserWalletBalance(session.user.id)
+    : 0;
   const sessionUser = session?.user
     ? {
         id: session.user.id,
@@ -80,6 +84,7 @@ export default async function LocaleLayout({
         telegramUsername:
           (session.user as { telegramUsername?: string | null })
             .telegramUsername ?? null,
+        walletBalanceCents,
       }
     : null;
 

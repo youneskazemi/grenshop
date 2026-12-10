@@ -4,6 +4,7 @@ import { z } from "zod";
 import { processPaymentWebhookEvent } from "@/lib/fulfillment/service";
 import { getActivePaymentProviderName, getPaymentProvider } from "@/lib/payments";
 import { signSandboxWebhook } from "@/lib/payments/sandbox";
+import { processWalletTopupWebhookEvent } from "@/lib/wallet/service";
 
 const SimulateSchema = z.object({
   orderId: z.string().min(1),
@@ -50,7 +51,14 @@ export async function POST(request: NextRequest) {
     const event = provider.parseWebhookEvent(rawBody);
     const result = await processPaymentWebhookEvent(event);
     if (!result.found) {
-      return NextResponse.json({ error: "Order not found" }, { status: 404 });
+      const topupResult = await processWalletTopupWebhookEvent(event);
+      if (!topupResult.found) {
+        return NextResponse.json(
+          { error: "Order or wallet top-up not found" },
+          { status: 404 }
+        );
+      }
+      return NextResponse.json({ ok: true, kind: "wallet_topup", ...topupResult });
     }
 
     return NextResponse.json({ ok: true, ...result });

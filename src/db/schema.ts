@@ -17,6 +17,7 @@ export const user = pgTable("user", {
   role: text("role").notNull().default("customer"),
   telegramId: text("telegram_id").unique(),
   telegramUsername: text("telegram_username"),
+  walletBalanceCents: integer("wallet_balance_cents").notNull().default(0),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -106,7 +107,9 @@ export const products = pgTable("products", {
 });
 
 export type UsdtNetwork = "BEP20" | "TRC20" | "ERC20" | "POLYGON";
+export type OrderNetwork = UsdtNetwork | "WALLET";
 export type PaymentProviderName = "sandbox" | "nowpayments";
+export type OrderPaymentProvider = PaymentProviderName | "wallet";
 export type PaymentStatus =
   | "pending"
   | "confirming"
@@ -114,12 +117,19 @@ export type PaymentStatus =
   | "underpaid"
   | "overpaid"
   | "expired"
-  | "failed";
+  | "failed"
+  | "refunded";
 export type FulfillmentStatus =
   | "unfulfilled"
   | "fulfilled"
   | "manual_pending"
   | "failed";
+export type WalletTransactionType =
+  | "topup"
+  | "order_payment"
+  | "order_refund"
+  | "admin_credit"
+  | "admin_debit";
 
 export const orders = pgTable(
   "orders",
@@ -135,9 +145,9 @@ export const orders = pgTable(
     unitPriceCents: integer("unit_price_cents").notNull(),
     totalPriceCents: integer("total_price_cents").notNull(),
     currency: text("currency").notNull().default("USDT"),
-    network: text("network").$type<UsdtNetwork>().notNull(),
+    network: text("network").$type<OrderNetwork>().notNull(),
     paymentProvider: text("payment_provider")
-      .$type<PaymentProviderName>()
+      .$type<OrderPaymentProvider>()
       .notNull(),
     providerPaymentId: text("provider_payment_id").unique(),
     payAddress: text("pay_address").notNull(),
@@ -221,3 +231,62 @@ export const catalogFeedConfig = pgTable("catalog_feed_config", {
   lastImportedCount: integer("last_imported_count"),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
+
+export const walletTopups = pgTable(
+  "wallet_topups",
+  {
+    id: text("id").primaryKey(),
+    referenceNumber: text("reference_number").notNull().unique(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    amountCents: integer("amount_cents").notNull(),
+    currency: text("currency").notNull().default("USDT"),
+    network: text("network").$type<UsdtNetwork>().notNull(),
+    paymentProvider: text("payment_provider")
+      .$type<PaymentProviderName>()
+      .notNull(),
+    providerPaymentId: text("provider_payment_id").unique(),
+    payAddress: text("pay_address").notNull(),
+    payAmount: text("pay_amount").notNull(),
+    status: text("status")
+      .$type<PaymentStatus>()
+      .notNull()
+      .default("pending"),
+    creditedAt: timestamp("credited_at"),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    expiresAt: timestamp("expires_at").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [index("wallet_topups_user_id_idx").on(table.userId)]
+);
+
+export const walletTransactions = pgTable(
+  "wallet_transactions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    type: text("type").$type<WalletTransactionType>().notNull(),
+    amountCents: integer("amount_cents").notNull(),
+    balanceAfterCents: integer("balance_after_cents").notNull(),
+    orderId: text("order_id").references(() => orders.id, {
+      onDelete: "set null",
+    }),
+    topupId: text("topup_id").references(() => walletTopups.id, {
+      onDelete: "set null",
+    }),
+    note: text("note"),
+    createdByUserId: text("created_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => [
+    index("wallet_transactions_user_id_idx").on(table.userId),
+    index("wallet_transactions_order_id_idx").on(table.orderId),
+  ]
+);

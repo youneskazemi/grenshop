@@ -558,7 +558,7 @@ export function AdminCatalogTable({
                   type="button"
                   disabled={bulkBusy}
                   onClick={selectAllFiltered}
-                  className="min-h-9 px-2.5 rounded-md border border-[var(--border)] hover:border-[#8B5CF6] font-semibold text-[var(--ink)] cursor-pointer disabled:opacity-50"
+                  className="min-h-11 px-3 rounded-md border border-[var(--border)] hover:border-[#8B5CF6] font-semibold text-[var(--ink)] cursor-pointer disabled:opacity-50"
                 >
                   {t("bulkSelectAllFiltered", { count: filtered.length })}
                 </button>
@@ -567,7 +567,7 @@ export function AdminCatalogTable({
                 type="button"
                 disabled={bulkBusy}
                 onClick={clearSelection}
-                className="min-h-9 px-2.5 rounded-md border border-[var(--border)] hover:border-[#8B5CF6] font-semibold text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer disabled:opacity-50"
+                className="min-h-11 px-3 rounded-md border border-[var(--border)] hover:border-[#8B5CF6] font-semibold text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer disabled:opacity-50"
               >
                 {t("bulkClearSelection")}
               </button>
@@ -578,7 +578,7 @@ export function AdminCatalogTable({
                 type="button"
                 disabled={bulkBusy}
                 onClick={() => submitBulkPatch({ active: true })}
-                className="min-h-10 px-3.5 rounded-lg bg-[var(--mint-bg)] text-[var(--mint-ink)] hover:opacity-90 text-xs font-semibold cursor-pointer disabled:opacity-50 tabular-nums"
+                className="min-h-11 px-3.5 rounded-lg bg-[var(--mint-bg)] text-[var(--mint-ink)] hover:opacity-90 text-xs font-semibold cursor-pointer disabled:opacity-50 tabular-nums"
               >
                 {t("bulkActivateSelected", { count: selectedIds.size })}
               </button>
@@ -586,7 +586,7 @@ export function AdminCatalogTable({
                 type="button"
                 disabled={bulkBusy}
                 onClick={() => submitBulkPatch({ active: false })}
-                className="min-h-10 px-3.5 rounded-lg border border-[var(--border)] hover:border-[var(--danger)] text-xs font-semibold text-[var(--ink)] cursor-pointer disabled:opacity-50 tabular-nums"
+                className="min-h-11 px-3.5 rounded-lg border border-[var(--border)] hover:border-[var(--danger)] text-xs font-semibold text-[var(--ink)] cursor-pointer disabled:opacity-50 tabular-nums"
               >
                 {t("bulkHideSelected", { count: selectedIds.size })}
               </button>
@@ -607,7 +607,7 @@ export function AdminCatalogTable({
                 onChange={(e) =>
                   setBulkCategory(e.target.value as "" | ProductCategory)
                 }
-                className="w-full min-h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink)]"
+                className="w-full min-h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink)]"
               >
                 <option value="">{t("bulkNoChange")}</option>
                 <option value="gift_cards">{t("catGiftCards")}</option>
@@ -631,7 +631,7 @@ export function AdminCatalogTable({
                 onChange={(e) =>
                   setBulkDelivery(e.target.value as "" | FulfillmentMode)
                 }
-                className="w-full min-h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink)]"
+                className="w-full min-h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink)]"
               >
                 <option value="">{t("bulkNoChange")}</option>
                 <option value="instant_code">{t("deliveryInstant")}</option>
@@ -652,7 +652,7 @@ export function AdminCatalogTable({
                 onChange={(e) =>
                   setBulkFeatured(e.target.value as "" | "true" | "false")
                 }
-                className="w-full min-h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink)]"
+                className="w-full min-h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink)]"
               >
                 <option value="">{t("bulkNoChange")}</option>
                 <option value="true">{t("featuredYes")}</option>
@@ -675,7 +675,7 @@ export function AdminCatalogTable({
                     setBulkPriceMode(e.target.value as PriceMode);
                     setBulkPriceValue("");
                   }}
-                  className="flex-1 min-h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink)]"
+                  className="flex-1 min-h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink)]"
                 >
                   <option value="">{t("bulkNoChange")}</option>
                   <option value="adjust_percent">
@@ -701,7 +701,7 @@ export function AdminCatalogTable({
                           ? t("bulkPriceDeltaPlaceholder")
                           : t("bulkPriceExactPlaceholder")
                     }
-                    className="w-32 min-h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-mono-code text-xs text-[var(--ink)]"
+                    className="w-32 min-h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-mono-code text-xs text-[var(--ink)]"
                   />
                 )}
               </div>
@@ -722,7 +722,7 @@ export function AdminCatalogTable({
                     setBulkImageMode(e.target.value as "" | "set" | "clear");
                     if (e.target.value !== "set") setBulkImageUrl("");
                   }}
-                  className="sm:w-52 min-h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink)]"
+                  className="sm:w-52 min-h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink)]"
                 >
                   <option value="">{t("bulkNoChange")}</option>
                   <option value="set">{t("bulkImageSet")}</option>
@@ -736,7 +736,7 @@ export function AdminCatalogTable({
                     value={bulkImageUrl}
                     onChange={(e) => setBulkImageUrl(e.target.value)}
                     placeholder={t("bulkImageUrlPlaceholder")}
-                    className="flex-1 min-h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-mono-code text-xs text-[var(--ink)]"
+                    className="flex-1 min-h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-mono-code text-xs text-[var(--ink)]"
                   />
                 )}
               </div>
@@ -746,7 +746,7 @@ export function AdminCatalogTable({
               <button
                 type="submit"
                 disabled={bulkBusy || !hasPendingBulkFormField}
-                className="w-full min-h-10 px-4 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer tabular-nums"
+                className="w-full min-h-11 px-4 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer tabular-nums"
               >
                 {bulkBusy
                   ? t("bulkApplying")
@@ -800,7 +800,7 @@ export function AdminCatalogTable({
                       <button
                         type="button"
                         onClick={resetFilters}
-                        className="min-h-10 px-4 rounded-lg border border-[var(--border)] hover:border-[#8B5CF6] text-xs font-semibold text-[var(--ink)] cursor-pointer"
+                        className="min-h-11 px-4 rounded-lg border border-[var(--border)] hover:border-[#8B5CF6] text-xs font-semibold text-[var(--ink)] cursor-pointer"
                       >
                         {t("filterReset")}
                       </button>

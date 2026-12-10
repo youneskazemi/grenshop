@@ -23,6 +23,7 @@ import {
   cleanProductTitle,
   parseProductDescription,
 } from "@/lib/product-catalog-meta";
+import { getUserWalletBalance } from "@/lib/wallet/service";
 
 export const dynamic = "force-dynamic";
 
@@ -73,6 +74,9 @@ export default async function ProductDetailPage({
   ]);
 
   const isPt = locale === "pt-BR";
+  const walletBalanceCents = session?.user
+    ? await getUserWalletBalance(session.user.id)
+    : null;
   const rawTitle = isPt ? product.titlePt : product.titleEn;
   const rawSummary = isPt ? product.summaryPt : product.summaryEn;
   const title = cleanProductTitle(rawTitle);
@@ -417,6 +421,7 @@ export default async function ProductDetailPage({
             unitPriceCents={product.priceCents}
             fulfillmentMode={product.fulfillmentMode}
             availableStock={product.availableStock}
+            walletBalanceCents={walletBalanceCents}
             defaultEmail={
               session?.user?.email &&
               !session.user.email.endsWith("@telegram.grenshop.local")

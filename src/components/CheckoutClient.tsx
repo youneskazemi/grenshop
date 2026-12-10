@@ -7,10 +7,16 @@ import {
   CheckCircle,
   Clock,
   Copy,
+  Wallet,
   Warning,
 } from "@phosphor-icons/react";
 import { useTranslations } from "next-intl";
-import type { FulfillmentStatus, PaymentStatus, UsdtNetwork } from "@/db/schema";
+import type {
+  FulfillmentStatus,
+  OrderNetwork,
+  OrderPaymentProvider,
+  PaymentStatus,
+} from "@/db/schema";
 import { NetworkIcon } from "@/components/NetworkIcon";
 
 interface CheckoutOrderData {
@@ -19,8 +25,8 @@ interface CheckoutOrderData {
   customerEmail: string;
   quantity: number;
   totalPriceCents: number;
-  network: UsdtNetwork;
-  paymentProvider: "sandbox" | "nowpayments";
+  network: OrderNetwork;
+  paymentProvider: OrderPaymentProvider;
   payAddress: string;
   payAmount: string;
   paymentStatus: PaymentStatus;
@@ -81,7 +87,11 @@ export function CheckoutClient({
   }, [order.id, emailQuery]);
 
   useEffect(() => {
-    if (order.fulfillmentStatus === "fulfilled" || order.paymentStatus === "expired") {
+    if (
+      order.fulfillmentStatus === "fulfilled" ||
+      order.paymentStatus === "expired" ||
+      order.paymentStatus === "refunded"
+    ) {
       return;
     }
     const timer = setInterval(() => {
@@ -145,6 +155,7 @@ export function CheckoutClient({
 
   const isSettled =
     order.paymentStatus === "confirmed" || order.paymentStatus === "overpaid";
+  const isRefunded = order.paymentStatus === "refunded";
   const productTitle = isPt ? product.titlePt : product.titleEn;
 
   return (
@@ -187,7 +198,9 @@ export function CheckoutClient({
           <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3.5">
             <div className="text-xs text-[var(--ink-muted)]">{t("expiresLabel")}</div>
             <div className="mt-1 font-mono-code font-semibold text-[var(--ink)] tabular-nums">
-              {isSettled ? t(`states.${order.paymentStatus}`) : formatTimer(secondsLeft)}
+              {isSettled || isRefunded
+                ? t(`states.${order.paymentStatus}`)
+                : formatTimer(secondsLeft)}
             </div>
           </div>
         </div>
@@ -237,7 +250,14 @@ export function CheckoutClient({
           </div>
         )}
 
-        {!isSettled && order.paymentStatus !== "expired" && (
+        {isRefunded && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-4 text-sm font-medium text-[var(--ink)] flex items-center gap-2">
+            <Wallet size={18} weight="duotone" className="text-[var(--violet-ink)] shrink-0" aria-hidden="true" />
+            <span>{t("refundedNote")}</span>
+          </div>
+        )}
+
+        {!isSettled && !isRefunded && order.paymentStatus !== "expired" && (
           <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center pt-2">
             <div className="md:col-span-4 flex justify-center">
               <div
@@ -255,8 +275,17 @@ export function CheckoutClient({
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-2xl font-bold font-mono-code text-[var(--ink)] tabular-nums mt-0.5">
                   <span>{order.payAmount} USDT</span>
                   <span className="inline-flex items-center gap-1.5 text-sm">
-                    <NetworkIcon network={order.network} />
-                    {order.network === "POLYGON" ? "Polygon" : order.network}
+                    {order.network === "WALLET" ? (
+                      <>
+                        <Wallet size={16} weight="duotone" aria-hidden="true" />
+                        <span>{t("walletNetworkLabel")}</span>
+                      </>
+                    ) : (
+                      <>
+                        <NetworkIcon network={order.network} />
+                        {order.network === "POLYGON" ? "Polygon" : order.network}
+                      </>
+                    )}
                   </span>
                 </div>
               </div>
@@ -304,7 +333,10 @@ export function CheckoutClient({
         )}
       </div>
 
-      {isSandbox && order.fulfillmentStatus !== "fulfilled" && (
+      {isSandbox &&
+        !isRefunded &&
+        order.paymentProvider === "sandbox" &&
+        order.fulfillmentStatus !== "fulfilled" && (
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
           <div>
             <h2 className="text-sm font-bold text-[var(--ink)]">

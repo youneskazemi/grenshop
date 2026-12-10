@@ -545,7 +545,7 @@ export function CatalogShelf({
               setBrand("all");
               setPage(1);
             }}
-            className={`min-h-9 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+            className={`min-h-11 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
               brand === "all"
                 ? "bg-[#111827] text-white border-[#111827] dark:bg-[#7C3AED] dark:border-[#7C3AED]"
                 : "bg-[var(--surface)] text-[var(--ink)] border-[var(--border)] hover:border-[#8B5CF6]"
@@ -564,7 +564,7 @@ export function CatalogShelf({
                   setBrand(active ? "all" : b.brandId);
                   setPage(1);
                 }}
-                className={`min-h-9 pl-1.5 pr-2.5 rounded-lg text-xs font-medium border inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                className={`min-h-11 pl-2 pr-3 rounded-lg text-xs font-medium border inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                   active
                     ? "bg-[#111827] text-white border-[#111827] dark:bg-[#7C3AED] dark:border-[#7C3AED]"
                     : "bg-[var(--surface)] text-[var(--ink)] border-[var(--border)] hover:border-[#8B5CF6]"
@@ -587,7 +587,7 @@ export function CatalogShelf({
             <button
               type="button"
               onClick={() => setShowAllBrands((prev) => !prev)}
-              className="min-h-9 px-3 rounded-lg text-xs font-semibold border border-dashed border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:border-[#8B5CF6] cursor-pointer"
+              className="min-h-11 px-3 rounded-lg text-xs font-semibold border border-dashed border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:border-[#8B5CF6] cursor-pointer"
             >
               {showAllBrands
                 ? t("fewerBrands")
@@ -619,7 +619,7 @@ export function CatalogShelf({
                 setPage(1);
               }}
               placeholder={t("searchPlaceholder")}
-              className="w-full min-h-11 pl-10 pr-10 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
+              className="w-full min-h-11 pl-10 pr-12 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
             />
             {query && (
               <button
@@ -629,7 +629,7 @@ export function CatalogShelf({
                   setPage(1);
                 }}
                 aria-label={t("clearSearch")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 size-8 grid place-items-center rounded-md text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                className="absolute right-0.5 top-1/2 -translate-y-1/2 size-11 grid place-items-center rounded-md text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
               >
                 <X size={14} weight="bold" aria-hidden="true" />
               </button>
@@ -777,7 +777,7 @@ export function CatalogShelf({
               <button
                 type="button"
                 onClick={() => handleCollectionSelect("all")}
-                className="min-h-8 px-2.5 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
+                className="min-h-11 px-3 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
               >
                 <span>{t(`collection_${collection}`)}</span>
                 <X size={12} weight="bold" aria-hidden="true" />
@@ -790,7 +790,7 @@ export function CatalogShelf({
                   setBrand("all");
                   setPage(1);
                 }}
-                className="min-h-8 px-2.5 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
+                className="min-h-11 px-3 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
               >
                 <span>{activeBrandObj.brandLabel}</span>
                 <X size={12} weight="bold" aria-hidden="true" />
@@ -803,7 +803,7 @@ export function CatalogShelf({
                   setPriceBucket("all");
                   setPage(1);
                 }}
-                className="min-h-8 px-2.5 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
+                className="min-h-11 px-3 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
               >
                 <span>
                   {priceBucket === "under_2"
@@ -824,7 +824,7 @@ export function CatalogShelf({
                   setWarrantyFilter("all");
                   setPage(1);
                 }}
-                className="min-h-8 px-2.5 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
+                className="min-h-11 px-3 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
               >
                 <span>
                   {warrantyFilter === "full"
@@ -843,7 +843,7 @@ export function CatalogShelf({
                   setFormatFilter("all");
                   setPage(1);
                 }}
-                className="min-h-8 px-2.5 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
+                className="min-h-11 px-3 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
               >
                 <span>{t(`format_${formatFilter}`)}</span>
                 <X size={12} weight="bold" aria-hidden="true" />
@@ -856,7 +856,7 @@ export function CatalogShelf({
                   setDelivery("all");
                   setPage(1);
                 }}
-                className="min-h-8 px-2.5 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
+                className="min-h-11 px-3 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
               >
                 <span>
                   {delivery === "instant_code"
@@ -873,7 +873,7 @@ export function CatalogShelf({
                   setInStockOnly(false);
                   setPage(1);
                 }}
-                className="min-h-8 px-2.5 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
+                className="min-h-11 px-3 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
               >
                 <span>{t("inStockOnly")}</span>
                 <X size={12} weight="bold" aria-hidden="true" />
@@ -886,7 +886,7 @@ export function CatalogShelf({
                   setQuery("");
                   setPage(1);
                 }}
-                className="min-h-8 px-2.5 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
+                className="min-h-11 px-3 rounded-md bg-[var(--surface-subtle)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:bg-[var(--border)] cursor-pointer"
               >
                 <span>&ldquo;{query.trim()}&rdquo;</span>
                 <X size={12} weight="bold" aria-hidden="true" />
@@ -896,7 +896,7 @@ export function CatalogShelf({
             <button
               type="button"
               onClick={resetAll}
-              className="min-h-8 px-2.5 rounded-md text-xs font-semibold text-[var(--violet-ink)] hover:underline cursor-pointer"
+              className="min-h-11 px-3 rounded-md text-xs font-semibold text-[var(--violet-ink)] hover:underline cursor-pointer"
             >
               {t("resetFilters")}
             </button>
