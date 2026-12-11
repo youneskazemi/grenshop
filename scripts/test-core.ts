@@ -12,6 +12,8 @@ import {
   products,
   telegramBotConfig,
   telegramBotSessions,
+  telegramChannelPosts,
+  telegramChannels,
   user,
   walletTopups,
   walletTransactions,
@@ -72,6 +74,25 @@ import {
   type StockSnapshotRow,
 } from "../src/lib/telegram/stock-alerts";
 import { saveStockAlertSettings } from "../src/lib/catalog-sync";
+import {
+  deleteChannelMediaIfUnused,
+  isValidSafeMediaFilename,
+  readChannelMediaFile,
+  saveChannelMediaBuffer,
+} from "../src/lib/telegram/channel-media";
+import {
+  bulkImportChannelPosts,
+  computeNextSlotDates,
+  createChannel,
+  createChannelPost,
+  deleteChannel,
+  deleteChannelPost,
+  normalizeChannelChatId,
+  normalizeSlotTimes,
+  parseBulkPostsInput,
+  processDueChannelPosts,
+  renderChannelPostContent,
+} from "../src/lib/telegram/channel-scheduler";
 import { ensureTelegramUser } from "../src/lib/telegram/user";
 import {
   parseCatalogFeed,
@@ -2534,8 +2555,401 @@ async function runTests() {
     }
   }
 
+  // 15. Telegram Channel Automation & Scheduler (10,000-slot scheduling, CSV/JSON bulk import, OOS skip, spotlights)
+  assert.equal(normalizeChannelChatId("https://t.me/grenshop_deals"), "@grenshop_deals");
+  assert.equal(normalizeChannelChatId("-1001987654321"), "-1001987654321");
+  assert.equal(normalizeChannelChatId("invalid"), "@invalid");
+  assert.equal(normalizeChannelChatId("bad!id"), null);
+  assert.deepEqual(normalizeSlotTimes("20:00, 9:00, 99:00, 14:30, 09:00"), [
+    "09:00",
+    "14:30",
+    "20:00",
+  ]);
+
+  const occupiedTestSet = new Set<number>();
+  const tenThousandSlots = computeNextSlotDates({
+    count: 10_000,
+    slotTimes: ["08:00", "14:00", "20:00"],
+    timezone: "America/Sao_Paulo",
+    startAfter: new Date("2026-06-01T00:00:00Z"),
+    existingSlotMinutes: occupiedTestSet,
+  });
+  assert.equal(tenThousandSlots.length, 10_000, "Should compute 10,000 non-overlapping channel slots");
+  for (let i = 1; i < tenThousandSlots.length; i++) {
+    assert.ok(
+      tenThousandSlots[i].getTime() > tenThousandSlots[i - 1].getTime(),
+      "Slots must be strictly increasing"
+    );
+  }
+
+  const parsedCsv = parseBulkPostsInput({
+    format: "csv",
+    text: `content,image_url,product_slug,button_text,button_url\n"<b>Line 1, Deal</b>\nLine 2",https://example.com/a.png,my-slug,"Open","https://t.me/grenshopify_bot"\n"Simple post",,,,`,
+  });
+  assert.equal(parsedCsv.length, 2);
+  assert.equal(parsedCsv[0].productSlug, "my-slug");
+  assert.equal(parsedCsv[0].buttons?.[0]?.text, "Open");
+
+  const parsedJson = parseBulkPostsInput({
+    format: "json",
+    text: JSON.stringify([
+      { content: "<b>Deal A</b>", productSlug: "slug-a", pin: true },
+      "<b>Plain string post</b>",
+    ]),
+  });
+  assert.equal(parsedJson.length, 2);
+  assert.equal(parsedJson[0].pinMessage, true);
+  assert.equal(parsedJson[1].contentHtml, "<b>Plain string post</b>");
+
+  const parsedBlocks = parseBulkPostsInput({
+    format: "lines",
+    text: "<b>First tip</b>\nMore details\n---\n<b>Second tip</b>\nLine 2",
+  });
+  assert.equal(parsedBlocks.length, 2);
+
+  const renderedTemplate = renderChannelPostContent({
+    contentHtml: "<b>{{title}}</b> costs {{price}} ({{stock}}) · {{support}}",
+    footerHtml: "Bot: @grenshopify_bot",
+    product: {
+      id: "prod_tpl_1",
+      slug: "chatgpt-plus-1m",
+      category: "software_licenses",
+      titleEn: "ChatGPT Plus <Pro> & Team",
+      titlePt: "ChatGPT Plus <Pro>",
+      summaryEn: "",
+      summaryPt: "",
+      descriptionEn: "",
+      descriptionPt: "",
+      region: "Global",
+      denomination: "30D",
+      priceCents: 1999,
+      fulfillmentMode: "instant_code",
+      deliveryEstimateEn: "Instant",
+      deliveryEstimatePt: "Imediato",
+      active: true,
+      featured: true,
+      imageUrl: null,
+      supplierSold: null,
+      availableStock: 12,
+      supplierProvider: null,
+      supplierProductId: null,
+      supplierProductType: null,
+      supplierPriceCents: null,
+      priceLocked: false,
+      purchaseRequirements: null,
+    },
+    locale: "en",
+    botHandle: "grenshopify_bot",
+    supportUsername: "GrenShopSupport",
+    appUrl: "https://grenshop.example.com",
+  });
+  assert.ok(renderedTemplate.includes("ChatGPT Plus &lt;Pro&gt; &amp; Team"));
+  assert.ok(renderedTemplate.includes("19.99 USDT"));
+  assert.ok(renderedTemplate.includes("12"));
+  assert.ok(renderedTemplate.includes("@GrenShopSupport"));
+  assert.ok(renderedTemplate.includes("Bot: @grenshopify_bot"));
+
+  const chProdInStockId = `ch_prod_ok_${crypto.randomUUID().slice(0, 8)}`;
+  const chProdOosId = `ch_prod_oos_${crypto.randomUUID().slice(0, 8)}`;
+  const chProdSpotlightId = `ch_prod_sp_${crypto.randomUUID().slice(0, 8)}`;
+  const chSlugOk = `ch-ok-${chProdInStockId}`;
+  const chSlugOos = `ch-oos-${chProdOosId}`;
+  const chSlugSpot = `ch-sp-${chProdSpotlightId}`;
+  let createdChannelId = "";
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = "987654:ChannelTestBotToken";
+
+    await db.insert(products).values([
+      {
+        id: chProdInStockId,
+        slug: chSlugOk,
+        category: "software_licenses",
+        titleEn: "Channel Automation Hero Plan",
+        titlePt: "Plano Canal Hero",
+        summaryEn: "Fast crypto checkout plan",
+        summaryPt: "Plano rapido cripto",
+        descriptionEn: "Full 30D warranty",
+        descriptionPt: "Garantia 30D",
+        region: "Global",
+        denomination: "30D",
+        priceCents: 1450,
+        fulfillmentMode: "instant_code",
+        deliveryEstimateEn: "Instant",
+        deliveryEstimatePt: "Imediato",
+        supplierProvider: "canboso",
+        externalStock: 18,
+        featured: true,
+        active: true,
+      },
+      {
+        id: chProdOosId,
+        slug: chSlugOos,
+        category: "software_licenses",
+        titleEn: "Channel Sold Out Item",
+        titlePt: "Item Esgotado Canal",
+        summaryEn: "Sold out test",
+        summaryPt: "Teste esgotado",
+        descriptionEn: "Sold out",
+        descriptionPt: "Esgotado",
+        region: "Global",
+        denomination: "30D",
+        priceCents: 999,
+        fulfillmentMode: "instant_code",
+        deliveryEstimateEn: "Instant",
+        deliveryEstimatePt: "Imediato",
+        supplierProvider: "canboso",
+        externalStock: 0,
+        featured: false,
+        active: true,
+      },
+      {
+        id: chProdSpotlightId,
+        slug: chSlugSpot,
+        category: "software_licenses",
+        titleEn: "Channel Spotlight Deal Plan",
+        titlePt: "Plano Destaque Canal",
+        summaryEn: "Spotlight automation plan",
+        summaryPt: "Plano destaque automatico",
+        descriptionEn: "Full 30D warranty",
+        descriptionPt: "Garantia 30D",
+        region: "Global",
+        denomination: "30D",
+        priceCents: 2100,
+        fulfillmentMode: "instant_code",
+        deliveryEstimateEn: "Instant",
+        deliveryEstimatePt: "Imediato",
+        supplierProvider: "canboso",
+        externalStock: 25,
+        featured: true,
+        active: true,
+      },
+    ]);
+
+    const testChannel = await createChannel({
+      name: "Test Deals Channel",
+      chatId: `@test_ch_${crypto.randomUUID().slice(0, 6)}`,
+      locale: "en",
+      timezone: "UTC",
+      enabled: true,
+      slotTimes: ["09:00", "21:00"],
+      autoSpotlightEnabled: true,
+      spotlightIntervalHours: 12,
+      spotlightCooldownDays: 7,
+      spotlightFeaturedOnly: false,
+      defaultFooterHtml: "🛒 @grenshopify_bot",
+    });
+    createdChannelId = testChannel.id;
+
+    // Schedule 1 due post with {{price}} + pinMessage, 1 due OOS post, and 1 bulk batch
+    const pastDue = new Date(Date.now() - 120_000);
+    const dueOkPost = await createChannelPost({
+      channelId: testChannel.id,
+      productId: chProdInStockId,
+      contentHtml: "<b>Drop: {{title}}</b> — {{price}} ({{stock}} left)",
+      autoBuyButton: true,
+      skipIfOutOfStock: true,
+      pinMessage: true,
+      scheduleMode: "exact",
+      scheduledAt: pastDue,
+    });
+    const dueOosPost = await createChannelPost({
+      channelId: testChannel.id,
+      productId: chProdOosId,
+      contentHtml: "Should skip OOS: {{title}}",
+      skipIfOutOfStock: true,
+      scheduleMode: "exact",
+      scheduledAt: pastDue,
+    });
+
+    const bulkRes = await bulkImportChannelPosts({
+      channelId: testChannel.id,
+      format: "json",
+      rawText: JSON.stringify([
+        { content: "Future slot post 1", productSlug: chSlugOk },
+        { content: "Future slot post 2" },
+      ]),
+      scheduleStrategy: "channel_slots",
+      startAt: new Date(Date.now() + 3 * 86_400_000),
+    });
+    assert.equal(bulkRes.importedCount, 2);
+
+    const chCalls: Array<{
+      method: string;
+      body: Record<string, unknown>;
+      isFormData: boolean;
+      formCaption?: string;
+    }> = [];
+    let fakeMsgSeq = 500;
+    const mockChannelFetch: typeof fetch = async (input, init) => {
+      const urlStr = typeof input === "string" ? input : input.toString();
+      const method = urlStr.split("/").pop() ?? "";
+      const isFormData = init?.body instanceof FormData;
+      const body = isFormData
+        ? {}
+        : init?.body
+          ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+          : {};
+      const formCaption = isFormData
+        ? String((init!.body as FormData).get("caption") ?? "")
+        : undefined;
+      chCalls.push({ method, body, isFormData, formCaption });
+      fakeMsgSeq += 1;
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          result: method === "pinChatMessage" ? true : { message_id: fakeMsgSeq },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    };
+
+    const run1 = await processDueChannelPosts({
+      limit: 10,
+      fetchImpl: mockChannelFetch,
+    });
+    assert.equal(run1.claimed, 2);
+    assert.equal(run1.sent, 1);
+    assert.equal(run1.skippedOos, 1);
+    // Quiet window blocks immediate spotlight in same tick as a sent post
+    assert.equal(run1.spotlightsSent, 0);
+
+    const [updatedOkPost] = await db
+      .select()
+      .from(telegramChannelPosts)
+      .where(eq(telegramChannelPosts.id, dueOkPost.id))
+      .limit(1);
+    const [updatedOosPost] = await db
+      .select()
+      .from(telegramChannelPosts)
+      .where(eq(telegramChannelPosts.id, dueOosPost.id))
+      .limit(1);
+
+    assert.equal(updatedOkPost?.status, "sent");
+    assert.ok(updatedOkPost?.telegramMessageId);
+    assert.equal(updatedOosPost?.status, "skipped_oos");
+
+    const sentMsgCall = chCalls.find((c) => c.method === "sendMessage");
+    assert.ok(sentMsgCall, "Should send channel message");
+    assert.ok(String(sentMsgCall.body.text).includes("14.50 USDT"));
+    assert.ok(String(sentMsgCall.body.text).includes("18 left"));
+    assert.ok(
+      JSON.stringify(sentMsgCall.body.reply_markup ?? {}).includes(
+        `?start=p_${chProdInStockId}`
+      ),
+      "Should include 1-tap bot product deep-link button"
+    );
+    assert.ok(
+      chCalls.some((c) => c.method === "pinChatMessage"),
+      "Should pin message when pinMessage=true"
+    );
+
+    // Advance simulated clock past the 30-min quiet window so auto-spotlight triggers
+    chCalls.length = 0;
+    const futureNow = new Date(Date.now() + 2 * 3_600_000);
+    const runSpotlight = await processDueChannelPosts({
+      limit: 10,
+      now: futureNow,
+      fetchImpl: mockChannelFetch,
+    });
+    assert.equal(runSpotlight.spotlightsSent, 1, "Auto-spotlight should publish when quiet");
+    assert.ok(
+      chCalls.some(
+        (c) =>
+          c.method === "sendMessage" &&
+          JSON.stringify(c.body.reply_markup ?? {}).includes("?start=p_")
+      ),
+      "Spotlight post must include bot deep-link button"
+    );
+
+    // Running again 1 hour later must respect spotlightIntervalHours (12h) and skip
+    chCalls.length = 0;
+    const runCooldown = await processDueChannelPosts({
+      limit: 10,
+      now: new Date(futureNow.getTime() + 3_600_000),
+      fetchImpl: mockChannelFetch,
+    });
+    assert.equal(runCooldown.spotlightsSent, 0, "Auto-spotlight must respect interval cooldown");
+
+    // Rich Media Attachments: uploaded photo (multipart sendPhoto) + external document (sendDocument) + cleanup
+    assert.equal(isValidSafeMediaFilename("../etc/passwd"), false);
+    const savedPhoto = await saveChannelMediaBuffer({
+      buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      originalName: "promo-banner.png",
+      mimeType: "image/png",
+      requestedType: "auto",
+    });
+    assert.equal(savedPhoto.mediaType, "photo");
+    assert.ok(isValidSafeMediaFilename(savedPhoto.mediaFilePath));
+    const readBack = await readChannelMediaFile(savedPhoto.mediaFilePath);
+    assert.ok(readBack && readBack.buffer.length === 8);
+
+    const mediaPhotoPost = await createChannelPost({
+      channelId: testChannel.id,
+      contentHtml: "<b>Visual Banner Promo</b>",
+      mediaType: savedPhoto.mediaType,
+      mediaFilePath: savedPhoto.mediaFilePath,
+      mediaFileName: savedPhoto.mediaFileName,
+      mediaMimeType: savedPhoto.mediaMimeType,
+      mediaSizeBytes: savedPhoto.mediaSizeBytes,
+      scheduleMode: "exact",
+      scheduledAt: new Date(Date.now() - 60_000),
+    });
+
+    const docUrlPost = await createChannelPost({
+      channelId: testChannel.id,
+      contentHtml: "<b>Guide PDF Attached</b>",
+      imageUrl: "https://example.com/grenshop-guide.pdf",
+      mediaType: "document",
+      scheduleMode: "exact",
+      scheduledAt: new Date(Date.now() - 50_000),
+    });
+
+    chCalls.length = 0;
+    const mediaRun = await processDueChannelPosts({
+      limit: 10,
+      fetchImpl: mockChannelFetch,
+    });
+    assert.equal(mediaRun.sent, 2, "Should deliver uploaded photo + URL document posts");
+    assert.ok(
+      chCalls.some(
+        (c) =>
+          c.method === "sendPhoto" &&
+          c.isFormData &&
+          c.formCaption?.includes("Visual Banner Promo")
+      ),
+      "Uploaded photo should be sent via multipart FormData sendPhoto"
+    );
+    assert.ok(
+      chCalls.some(
+        (c) =>
+          c.method === "sendDocument" &&
+          !c.isFormData &&
+          String(c.body.document).includes("grenshop-guide.pdf")
+      ),
+      "Document attachment should be sent via sendDocument"
+    );
+
+    await deleteChannelPost(mediaPhotoPost.id);
+    await deleteChannelPost(docUrlPost.id);
+    await deleteChannelMediaIfUnused(savedPhoto.mediaFilePath);
+    assert.equal(
+      await readChannelMediaFile(savedPhoto.mediaFilePath),
+      null,
+      "Media file should be removed from disk after deleting referencing post"
+    );
+  } finally {
+    delete process.env.TELEGRAM_BOT_TOKEN;
+    if (createdChannelId) {
+      await deleteChannel(createdChannelId);
+    }
+    await db
+      .delete(products)
+      .where(inArray(products.id, [chProdInStockId, chProdOosId, chProdSpotlightId]));
+  }
+
   console.log(
-    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata, wallet, Canboso integration, Telegram alerts, bot settings & broadcasts, dynamic payment methods)."
+    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata, wallet, Canboso integration, Telegram alerts, bot settings & broadcasts, channel automation & 10k scheduler, dynamic payment methods)."
   );
   } finally {
     if (prevTelegramBotToken !== undefined) {

@@ -3,9 +3,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
   ArrowsClockwise,
+  ClipboardText,
   CloudArrowDown,
   Coins,
+  Key,
   LinkBreak,
+  Megaphone,
   Package,
   PaperPlaneTilt,
   Wallet,
@@ -29,6 +32,7 @@ import {
 } from "./AdminCatalogTable";
 import { AdminPaymentMethodsPanel } from "./AdminPaymentMethodsPanel";
 import { AdminTelegramBotPanel } from "./AdminTelegramBotPanel";
+import { AdminChannelAutomationPanel } from "./AdminChannelAutomationPanel";
 
 export type { AdminCatalogRow };
 
@@ -162,7 +166,7 @@ export function AdminClient({
   const tWallet = useTranslations("wallet");
 
   const [tab, setTab] = useState<
-    "queue" | "inventory" | "catalog" | "wallets" | "payments" | "telegram"
+    "queue" | "inventory" | "catalog" | "wallets" | "payments" | "telegram" | "channels"
   >("queue");
   const [orders, setOrders] = useState<AdminOrderRow[]>(initialOrders);
   const [inventory, setInventory] =
@@ -791,7 +795,7 @@ export function AdminClient({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div
-          className="inline-flex flex-wrap rounded-lg bg-[var(--surface-subtle)] p-1 border border-[var(--border)] gap-1"
+          className="inline-flex max-w-full overflow-x-auto sm:flex-wrap rounded-lg bg-[var(--surface-subtle)] p-1 border border-[var(--border)] gap-1"
           role="tablist"
         >
           <button
@@ -799,36 +803,40 @@ export function AdminClient({
             role="tab"
             aria-selected={tab === "queue"}
             onClick={() => setTab("queue")}
-            className={`min-h-11 px-4 rounded-md text-sm font-semibold cursor-pointer ${
+            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               tab === "queue"
-                ? "bg-[var(--surface)] text-[var(--ink)]"
-                : "text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent"
             }`}
           >
-            {t("tabQueue")} ({pendingQueue.length})
+            <ClipboardText size={16} weight="duotone" aria-hidden="true" />
+            <span>
+              {t("tabQueue")} ({pendingQueue.length})
+            </span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={tab === "inventory"}
             onClick={() => setTab("inventory")}
-            className={`min-h-11 px-4 rounded-md text-sm font-semibold cursor-pointer ${
+            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               tab === "inventory"
-                ? "bg-[var(--surface)] text-[var(--ink)]"
-                : "text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent"
             }`}
           >
-            {t("tabInventory")}
+            <Key size={16} weight="duotone" aria-hidden="true" />
+            <span>{t("tabInventory")}</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={tab === "catalog"}
             onClick={() => setTab("catalog")}
-            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               tab === "catalog"
-                ? "bg-[var(--surface)] text-[var(--ink)]"
-                : "text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent"
             }`}
           >
             <Package size={16} weight="duotone" aria-hidden="true" />
@@ -839,10 +847,10 @@ export function AdminClient({
             role="tab"
             aria-selected={tab === "wallets"}
             onClick={() => setTab("wallets")}
-            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               tab === "wallets"
-                ? "bg-[var(--surface)] text-[var(--ink)]"
-                : "text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent"
             }`}
           >
             <Wallet size={16} weight="duotone" aria-hidden="true" />
@@ -853,10 +861,10 @@ export function AdminClient({
             role="tab"
             aria-selected={tab === "payments"}
             onClick={() => setTab("payments")}
-            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               tab === "payments"
-                ? "bg-[var(--surface)] text-[var(--ink)]"
-                : "text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent"
             }`}
           >
             <Coins size={16} weight="duotone" aria-hidden="true" />
@@ -867,14 +875,28 @@ export function AdminClient({
             role="tab"
             aria-selected={tab === "telegram"}
             onClick={() => setTab("telegram")}
-            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               tab === "telegram"
-                ? "bg-[var(--surface)] text-[var(--ink)]"
-                : "text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent"
             }`}
           >
             <PaperPlaneTilt size={16} weight="duotone" aria-hidden="true" />
             <span>{t("tabTelegram")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "channels"}
+            onClick={() => setTab("channels")}
+            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              tab === "channels"
+                ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent"
+            }`}
+          >
+            <Megaphone size={16} weight="duotone" aria-hidden="true" />
+            <span>{t("tabChannels")}</span>
           </button>
         </div>
 
@@ -2049,6 +2071,8 @@ export function AdminClient({
       )}
 
       {tab === "telegram" && <AdminTelegramBotPanel />}
+
+      {tab === "channels" && <AdminChannelAutomationPanel />}
     </div>
   );
 }

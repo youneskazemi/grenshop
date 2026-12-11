@@ -457,3 +457,115 @@ export const telegramBotConfig = pgTable("telegram_bot_config", {
     .default(true),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
+
+export interface ChannelPostButton {
+  text: string;
+  url: string;
+}
+
+export type ChannelPostStatus =
+  | "draft"
+  | "scheduled"
+  | "processing"
+  | "sent"
+  | "failed"
+  | "skipped_oos"
+  | "cancelled";
+
+export type ChannelPostSource = "manual" | "bulk" | "spotlight";
+
+export type ChannelPostMediaType = "none" | "photo" | "video" | "document";
+
+export const telegramChannels = pgTable("telegram_channels", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  chatId: text("chat_id").notNull().unique(),
+  locale: text("locale").$type<"en" | "pt-BR">().notNull().default("en"),
+  timezone: text("timezone").notNull().default("UTC"),
+  enabled: boolean("enabled").notNull().default(true),
+  slotTimes: jsonb("slot_times")
+    .$type<string[]>()
+    .notNull()
+    .default(["09:00", "14:00", "20:00"]),
+  autoSpotlightEnabled: boolean("auto_spotlight_enabled")
+    .notNull()
+    .default(false),
+  spotlightIntervalHours: integer("spotlight_interval_hours")
+    .notNull()
+    .default(12),
+  spotlightCooldownDays: integer("spotlight_cooldown_days")
+    .notNull()
+    .default(7),
+  spotlightFeaturedOnly: boolean("spotlight_featured_only")
+    .notNull()
+    .default(false),
+  lastSpotlightAt: timestamp("last_spotlight_at"),
+  defaultFooterHtml: text("default_footer_html"),
+  lastPostedAt: timestamp("last_posted_at"),
+  lastError: text("last_error"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const telegramChannelPosts = pgTable(
+  "telegram_channel_posts",
+  {
+    id: text("id").primaryKey(),
+    channelId: text("channel_id")
+      .notNull()
+      .references(() => telegramChannels.id, { onDelete: "cascade" }),
+    productId: text("product_id").references(() => products.id, {
+      onDelete: "set null",
+    }),
+    source: text("source")
+      .$type<ChannelPostSource>()
+      .notNull()
+      .default("manual"),
+    contentHtml: text("content_html").notNull(),
+    imageUrl: text("image_url"),
+    mediaType: text("media_type")
+      .$type<ChannelPostMediaType>()
+      .notNull()
+      .default("none"),
+    mediaFilePath: text("media_file_path"),
+    mediaFileName: text("media_file_name"),
+    mediaMimeType: text("media_mime_type"),
+    mediaSizeBytes: integer("media_size_bytes"),
+    buttons: jsonb("buttons")
+      .$type<ChannelPostButton[]>()
+      .notNull()
+      .default([]),
+    autoBuyButton: boolean("auto_buy_button").notNull().default(true),
+    skipIfOutOfStock: boolean("skip_if_out_of_stock").notNull().default(true),
+    disableWebPagePreview: boolean("disable_web_page_preview")
+      .notNull()
+      .default(true),
+    disableNotification: boolean("disable_notification")
+      .notNull()
+      .default(false),
+    pinMessage: boolean("pin_message").notNull().default(false),
+    status: text("status")
+      .$type<ChannelPostStatus>()
+      .notNull()
+      .default("scheduled"),
+    scheduledAt: timestamp("scheduled_at").notNull(),
+    sentAt: timestamp("sent_at"),
+    telegramMessageId: integer("telegram_message_id"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    index("tg_channel_posts_due_idx").on(table.status, table.scheduledAt),
+    index("tg_channel_posts_channel_sched_idx").on(
+      table.channelId,
+      table.scheduledAt
+    ),
+    index("tg_channel_posts_channel_prod_sent_idx").on(
+      table.channelId,
+      table.productId,
+      table.sentAt
+    ),
+  ]
+);

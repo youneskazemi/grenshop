@@ -10,6 +10,7 @@ import {
   tgSetMyCommands,
 } from "../src/lib/telegram/api";
 import { handleTelegramUpdate } from "../src/lib/telegram/bot";
+import { processDueChannelPosts } from "../src/lib/telegram/channel-scheduler";
 import { getBotCommands } from "../src/lib/telegram/i18n";
 import { redactTelegramToken } from "../src/lib/telegram/notify";
 
@@ -42,6 +43,7 @@ async function main() {
 
   let offset = 0;
   let lastAutoSyncAt = 0;
+  let lastChannelTickAt = 0;
   while (running) {
     try {
       if (process.env.DISABLE_BACKGROUND_CATALOG_SYNC !== "1") {
@@ -59,6 +61,21 @@ async function main() {
           } else {
             lastAutoSyncAt = now;
           }
+        }
+      }
+
+      if (
+        process.env.DISABLE_BACKGROUND_CHANNEL_SCHEDULER !== "1" &&
+        process.env.DISABLE_BACKGROUND_CATALOG_SYNC !== "1"
+      ) {
+        const now = Date.now();
+        if (now - lastChannelTickAt >= 30_000) {
+          lastChannelTickAt = now;
+          void processDueChannelPosts({ limit: 10 }).catch((err) => {
+            const msg =
+              err instanceof Error ? err.message : "Channel scheduler failed";
+            console.error("Bot background channel scheduler error:", msg);
+          });
         }
       }
 

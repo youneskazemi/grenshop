@@ -887,7 +887,7 @@ export function AdminTelegramBotPanel() {
             type="button"
             disabled={busy || !status?.configured}
             onClick={() => handleBroadcast(true)}
-            className="min-h-10 px-4 rounded-lg border border-[var(--border)] hover:border-[#8B5CF6] text-xs font-semibold text-[var(--ink)] disabled:opacity-50 cursor-pointer"
+            className="min-h-11 px-4 rounded-lg border border-[var(--border)] hover:border-[var(--violet-brand)] text-xs font-semibold text-[var(--ink)] disabled:opacity-50 cursor-pointer"
           >
             {t("tgBroadcastPreviewBtn")}
           </button>
@@ -895,7 +895,7 @@ export function AdminTelegramBotPanel() {
             type="button"
             disabled={busy || !status?.configured}
             onClick={() => handleBroadcast(false)}
-            className="min-h-10 px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+            className="min-h-11 px-5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--violet-cta)] hover:bg-[var(--violet-cta-hover)] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
           >
             <PaperPlaneTilt size={14} weight="duotone" aria-hidden="true" />
             <span>{t("tgBroadcastSendBtn")}</span>

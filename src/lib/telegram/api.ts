@@ -142,6 +142,7 @@ export async function tgSendMessage(
   extra?: {
     reply_markup?: InlineKeyboardMarkup | ReplyKeyboardMarkup;
     disable_web_page_preview?: boolean;
+    disable_notification?: boolean;
   },
   options?: TelegramApiOptions
 ) {
@@ -152,10 +153,117 @@ export async function tgSendMessage(
       text: htmlText.slice(0, 4096),
       parse_mode: "HTML",
       disable_web_page_preview: extra?.disable_web_page_preview ?? true,
+      ...(extra?.disable_notification !== undefined
+        ? { disable_notification: extra.disable_notification }
+        : {}),
       ...(extra?.reply_markup ? { reply_markup: extra.reply_markup } : {}),
     },
     options
   );
+}
+
+export async function tgSendPhotoUrl(
+  chatId: number | string,
+  photoUrl: string,
+  caption?: string,
+  extra?: {
+    reply_markup?: InlineKeyboardMarkup;
+    disable_notification?: boolean;
+  },
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<TelegramMessage>(
+    "sendPhoto",
+    {
+      chat_id: chatId,
+      photo: photoUrl,
+      ...(caption ? { caption: caption.slice(0, 1024), parse_mode: "HTML" } : {}),
+      ...(extra?.disable_notification !== undefined
+        ? { disable_notification: extra.disable_notification }
+        : {}),
+      ...(extra?.reply_markup ? { reply_markup: extra.reply_markup } : {}),
+    },
+    options
+  );
+}
+
+export async function tgSendVideoUrl(
+  chatId: number | string,
+  videoUrl: string,
+  caption?: string,
+  extra?: {
+    reply_markup?: InlineKeyboardMarkup;
+    disable_notification?: boolean;
+  },
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<TelegramMessage>(
+    "sendVideo",
+    {
+      chat_id: chatId,
+      video: videoUrl,
+      ...(caption ? { caption: caption.slice(0, 1024), parse_mode: "HTML" } : {}),
+      ...(extra?.disable_notification !== undefined
+        ? { disable_notification: extra.disable_notification }
+        : {}),
+      ...(extra?.reply_markup ? { reply_markup: extra.reply_markup } : {}),
+    },
+    options
+  );
+}
+
+export async function tgSendDocumentUrl(
+  chatId: number | string,
+  documentUrl: string,
+  caption?: string,
+  extra?: {
+    reply_markup?: InlineKeyboardMarkup;
+    disable_notification?: boolean;
+  },
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<TelegramMessage>(
+    "sendDocument",
+    {
+      chat_id: chatId,
+      document: documentUrl,
+      ...(caption ? { caption: caption.slice(0, 1024), parse_mode: "HTML" } : {}),
+      ...(extra?.disable_notification !== undefined
+        ? { disable_notification: extra.disable_notification }
+        : {}),
+      ...(extra?.reply_markup ? { reply_markup: extra.reply_markup } : {}),
+    },
+    options
+  );
+}
+
+export async function tgPinChatMessage(
+  chatId: number | string,
+  messageId: number,
+  disableNotification = true,
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<boolean>(
+    "pinChatMessage",
+    {
+      chat_id: chatId,
+      message_id: messageId,
+      disable_notification: disableNotification,
+    },
+    options
+  );
+}
+
+export async function tgGetChat(
+  chatId: number | string,
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<{
+    id: number;
+    type: string;
+    title?: string;
+    username?: string;
+  }>("getChat", { chat_id: chatId }, options);
 }
 
 export async function tgEditMessageText(
@@ -207,43 +315,64 @@ export async function tgAnswerCallbackQuery(
   );
 }
 
-export async function tgSendPhotoBuffer(
+export async function tgSendMediaBuffer(
   chatId: number | string,
-  pngBuffer: Buffer,
+  mediaType: "photo" | "video" | "document",
+  buffer: Buffer,
   filename: string,
+  mimeType: string,
   caption?: string,
-  replyMarkup?: InlineKeyboardMarkup,
+  extra?: {
+    reply_markup?: InlineKeyboardMarkup;
+    disable_notification?: boolean;
+  },
   options?: TelegramApiOptions
-): Promise<{ ok: boolean; result?: TelegramMessage; error?: string }> {
+): Promise<{
+  ok: boolean;
+  status?: number;
+  result?: TelegramMessage;
+  error?: string;
+  description?: string;
+}> {
   const token = getBotToken();
   if (!token) {
     return { ok: false, error: "TELEGRAM_BOT_TOKEN is not configured" };
   }
 
+  const endpoint =
+    mediaType === "video"
+      ? "sendVideo"
+      : mediaType === "document"
+        ? "sendDocument"
+        : "sendPhoto";
+
   const form = new FormData();
   form.append("chat_id", String(chatId));
   form.append(
-    "photo",
-    new Blob([new Uint8Array(pngBuffer)], { type: "image/png" }),
+    mediaType,
+    new Blob([new Uint8Array(buffer)], { type: mimeType || "application/octet-stream" }),
     filename
   );
   if (caption) {
     form.append("caption", caption.slice(0, 1024));
     form.append("parse_mode", "HTML");
   }
-  if (replyMarkup) {
-    form.append("reply_markup", JSON.stringify(replyMarkup));
+  if (extra?.disable_notification !== undefined) {
+    form.append("disable_notification", String(extra.disable_notification));
+  }
+  if (extra?.reply_markup) {
+    form.append("reply_markup", JSON.stringify(extra.reply_markup));
   }
 
   const doFetch = options?.fetchImpl ?? fetch;
   try {
     const res = await doFetch(
-      `https://api.telegram.org/bot${token}/sendPhoto`,
+      `https://api.telegram.org/bot${token}/${endpoint}`,
       {
         method: "POST",
         body: form,
         redirect: "error",
-        signal: AbortSignal.timeout(options?.timeoutMs ?? 15_000),
+        signal: AbortSignal.timeout(options?.timeoutMs ?? 25_000),
       }
     );
 
@@ -254,16 +383,41 @@ export async function tgSendPhotoBuffer(
     } | null;
 
     if (res.ok && json?.ok) {
-      return { ok: true, result: json.result };
+      return { ok: true, status: res.status, result: json.result };
     }
 
     const desc = json?.description?.trim() || `HTTP ${res.status}`;
-    return { ok: false, error: redactTelegramToken(desc) };
+    return {
+      ok: false,
+      status: res.status,
+      description: desc,
+      error: redactTelegramToken(desc),
+    };
   } catch (err) {
     const msg =
-      err instanceof Error ? err.message : "Telegram sendPhoto failed";
+      err instanceof Error ? err.message : `Telegram ${endpoint} failed`;
     return { ok: false, error: redactTelegramToken(msg) };
   }
+}
+
+export async function tgSendPhotoBuffer(
+  chatId: number | string,
+  pngBuffer: Buffer,
+  filename: string,
+  caption?: string,
+  replyMarkup?: InlineKeyboardMarkup,
+  options?: TelegramApiOptions
+): Promise<{ ok: boolean; result?: TelegramMessage; error?: string }> {
+  return tgSendMediaBuffer(
+    chatId,
+    "photo",
+    pngBuffer,
+    filename,
+    "image/png",
+    caption,
+    replyMarkup ? { reply_markup: replyMarkup } : undefined,
+    options
+  );
 }
 
 export async function tgSetMyCommands(
