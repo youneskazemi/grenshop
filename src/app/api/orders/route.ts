@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import QRCode from "qrcode";
 import { z } from "zod";
 import { getServerSession } from "@/lib/auth";
 import { createCryptoOrder, OrderCreationError } from "@/lib/orders/create";
@@ -88,8 +89,14 @@ export async function POST(request: NextRequest) {
       idempotencyKey,
     });
 
+    const qrSvg = await QRCode.toString(result.order.payAddress, {
+      type: "svg",
+      margin: 1,
+      color: { dark: "#111827", light: "#FFFFFF" },
+    });
+
     return NextResponse.json(
-      { order: result.order },
+      { order: result.order, qrSvg },
       { status: result.alreadyExisted ? 200 : 201 }
     );
   } catch (error) {

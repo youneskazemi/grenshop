@@ -3,8 +3,7 @@ import { hasLocale, NextIntlClientProvider } from "next-intl";
 import { getMessages, getTranslations, setRequestLocale } from "next-intl/server";
 import { JetBrains_Mono, Manrope, Sora } from "next/font/google";
 import { notFound } from "next/navigation";
-import { SiteFooter } from "@/components/SiteFooter";
-import { SiteHeader } from "@/components/SiteHeader";
+import { StorefrontShell } from "@/components/StorefrontShell";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { routing } from "@/i18n/routing";
 import { getServerSession } from "@/lib/auth";
@@ -100,9 +99,9 @@ export default async function LocaleLayout({
       <body suppressHydrationWarning className="min-h-screen flex flex-col antialiased">
         <ThemeProvider>
           <NextIntlClientProvider locale={locale} messages={messages}>
-            <SiteHeader locale={locale} sessionUser={sessionUser} />
-            <main className="flex-1">{children}</main>
-            <SiteFooter />
+            <StorefrontShell locale={locale} sessionUser={sessionUser}>
+              {children}
+            </StorefrontShell>
           </NextIntlClientProvider>
         </ThemeProvider>
       </body>

@@ -1,6 +1,7 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
+import { bearer } from "better-auth/plugins";
 import { headers } from "next/headers";
 import { db } from "@/db";
 import * as schema from "@/db/schema";
@@ -66,7 +67,16 @@ export const auth = betterAuth({
       },
     },
   },
-  plugins: [telegramAuthPlugin(), nextCookies()],
+  advanced:
+    process.env.NEXT_PUBLIC_APP_URL?.startsWith("https://")
+      ? {
+          defaultCookieAttributes: {
+            sameSite: "none" as const,
+            secure: true,
+          },
+        }
+      : undefined,
+  plugins: [bearer(), telegramAuthPlugin(), nextCookies()],
 });
 
 export async function getServerSession() {

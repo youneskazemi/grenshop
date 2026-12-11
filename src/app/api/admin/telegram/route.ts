@@ -4,8 +4,10 @@ import { getServerSession } from "@/lib/auth";
 import { saveStockAlertSettings } from "@/lib/catalog-sync";
 import {
   tgDeleteWebhook,
+  tgGetChatMenuButton,
   tgGetMe,
   tgGetWebhookInfo,
+  tgSetChatMenuButton,
   tgSetMyCommands,
   tgSetWebhook,
 } from "@/lib/telegram/api";
@@ -41,6 +43,8 @@ const TelegramAdminActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("sync_commands") }),
   z.object({ action: z.literal("register_webhook") }),
   z.object({ action: z.literal("delete_webhook") }),
+  z.object({ action: z.literal("set_menu_button") }),
+  z.object({ action: z.literal("reset_menu_button") }),
   z.object({
     action: z.literal("save_stock_alerts"),
     enabled: z.boolean(),
@@ -109,8 +113,17 @@ export async function GET() {
 
   let botInfo = null;
   let webhookInfo = null;
+  let menuButton: {
+    type: string;
+    text?: string;
+    web_app?: { url: string };
+  } | null = null;
   if (configured) {
-    const [meRes, whRes] = await Promise.all([tgGetMe(), tgGetWebhookInfo()]);
+    const [meRes, whRes, mbRes] = await Promise.all([
+      tgGetMe(),
+      tgGetWebhookInfo(),
+      tgGetChatMenuButton(),
+    ]);
     if (meRes.ok && meRes.result) {
       botInfo = {
         id: meRes.result.id,
@@ -121,6 +134,9 @@ export async function GET() {
     if (whRes.ok && whRes.result) {
       webhookInfo = whRes.result;
     }
+    if (mbRes.ok && mbRes.result) {
+      menuButton = mbRes.result;
+    }
   }
 
   return NextResponse.json({
@@ -128,8 +144,10 @@ export async function GET() {
     botUsername,
     webhookSecretConfigured,
     appUrl,
+    miniAppUrl: `${appUrl}/en/tg`,
     botInfo,
     webhookInfo,
+    menuButton,
     settings,
     stats: {
       totalBotUsers,
@@ -265,6 +283,43 @@ export async function POST(request: NextRequest) {
     if (!delRes.ok) {
       return NextResponse.json(
         { error: delRes.error || "Failed to clear Telegram webhook" },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ ok: true });
+  }
+
+  if (data.action === "set_menu_button") {
+    const appUrl = getPublicAppUrl();
+    if (!appUrl.startsWith("https://")) {
+      return NextResponse.json(
+        {
+          error:
+            "NEXT_PUBLIC_APP_URL must start with https:// (use a Cloudflare/ngrok HTTPS URL locally or your production domain) to attach the Telegram Mini App Menu Button.",
+        },
+        { status: 400 }
+      );
+    }
+    const miniAppUrl = `${appUrl}/en/tg`;
+    const mbRes = await tgSetChatMenuButton({
+      type: "web_app",
+      text: "Open Shop",
+      web_app: { url: miniAppUrl },
+    });
+    if (!mbRes.ok) {
+      return NextResponse.json(
+        { error: mbRes.error || "Failed to set Telegram Mini App Menu Button" },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ ok: true, miniAppUrl });
+  }
+
+  if (data.action === "reset_menu_button") {
+    const mbRes = await tgSetChatMenuButton({ type: "default" });
+    if (!mbRes.ok) {
+      return NextResponse.json(
+        { error: mbRes.error || "Failed to reset Menu Button" },
         { status: 400 }
       );
     }

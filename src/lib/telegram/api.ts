@@ -43,6 +43,7 @@ export interface InlineKeyboardButton {
   text: string;
   callback_data?: string;
   url?: string;
+  web_app?: { url: string };
 }
 
 export interface InlineKeyboardMarkup {
@@ -474,6 +475,39 @@ export async function tgGetWebhookInfo(options?: TelegramApiOptions) {
 
 export async function tgGetMe(options?: TelegramApiOptions) {
   return callTelegramApi<TelegramUser>("getMe", {}, options);
+}
+
+export async function tgSetChatMenuButton(
+  menuButton:
+    | { type: "web_app"; text: string; web_app: { url: string } }
+    | { type: "default" }
+    | { type: "commands" },
+  chatId?: number | string,
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<boolean>(
+    "setChatMenuButton",
+    {
+      ...(chatId !== undefined ? { chat_id: chatId } : {}),
+      menu_button: menuButton,
+    },
+    options
+  );
+}
+
+export async function tgGetChatMenuButton(
+  chatId?: number | string,
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<{
+    type: string;
+    text?: string;
+    web_app?: { url: string };
+  }>(
+    "getChatMenuButton",
+    chatId !== undefined ? { chat_id: chatId } : {},
+    options
+  );
 }
 
 export async function tgGetUpdates(

@@ -43,6 +43,7 @@ interface TelegramAdminStatusResponse {
   botUsername: string | null;
   webhookSecretConfigured: boolean;
   appUrl: string;
+  miniAppUrl?: string;
   botInfo: {
     id: number;
     username: string | null;
@@ -52,6 +53,11 @@ interface TelegramAdminStatusResponse {
     url: string;
     pending_update_count: number;
     last_error_message?: string;
+  } | null;
+  menuButton?: {
+    type: string;
+    text?: string;
+    web_app?: { url: string };
   } | null;
   settings: BotSettingsDTO;
   stats: {
@@ -160,6 +166,8 @@ export function AdminTelegramBotPanel() {
       | "register_webhook"
       | "delete_webhook"
       | "test_stock_alert"
+      | "set_menu_button"
+      | "reset_menu_button"
   ) => {
     setFeedback(null);
     setErrorMsg(null);
@@ -173,6 +181,7 @@ export function AdminTelegramBotPanel() {
       const data = (await res.json()) as {
         error?: string;
         webhookUrl?: string;
+        miniAppUrl?: string;
         sentCount?: number;
       };
       if (!res.ok) {
@@ -188,6 +197,10 @@ export function AdminTelegramBotPanel() {
         );
       } else if (action === "delete_webhook") {
         setFeedback(t("tgBotWebhookCleared"));
+      } else if (action === "set_menu_button") {
+        setFeedback(t("tgMiniAppAttached", { url: data.miniAppUrl ?? "" }));
+      } else if (action === "reset_menu_button") {
+        setFeedback(t("tgMiniAppReset"));
       } else {
         setFeedback(t("stockAlertsTestSent", { count: data.sentCount ?? 1 }));
       }
@@ -465,6 +478,49 @@ export function AdminTelegramBotPanel() {
               className="min-h-10 px-4 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
             >
               {t("tgBotRegisterWebhookBtn")}
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="space-y-0.5 min-w-0">
+            <div className="font-semibold text-[var(--ink)]">
+              {t("tgMiniAppTitle")}
+            </div>
+            <div className="font-mono-code text-[11px] text-[var(--ink-muted)] break-all">
+              {status?.menuButton?.type === "web_app" && status.menuButton.web_app?.url
+                ? t("tgMiniAppActiveUrl", { url: status.menuButton.web_app.url })
+                : t("tgMiniAppRouteHint", {
+                    url: status?.miniAppUrl ?? `${status?.appUrl ?? ""}/en/tg`,
+                  })}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="/en/tg"
+              target="_blank"
+              rel="noreferrer"
+              className="min-h-9 px-3 inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--violet-brand)] text-xs font-semibold text-[var(--ink)]"
+            >
+              {t("tgMiniAppPreviewBtn")}
+            </a>
+            {status?.menuButton?.type === "web_app" && (
+              <button
+                type="button"
+                disabled={busy || !status?.configured}
+                onClick={() => handleBotAction("reset_menu_button")}
+                className="min-h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--danger)] text-xs font-semibold text-[var(--ink)] disabled:opacity-50 cursor-pointer"
+              >
+                {t("tgMiniAppResetBtn")}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy || !status?.configured}
+              onClick={() => handleBotAction("set_menu_button")}
+              className="min-h-9 px-3.5 rounded-lg bg-[var(--violet-cta)] hover:bg-[var(--violet-cta-hover)] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+            >
+              {t("tgMiniAppAttachBtn")}
             </button>
           </div>
         </div>

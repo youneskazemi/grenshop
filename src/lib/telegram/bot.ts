@@ -299,7 +299,20 @@ async function renderHome(params: {
     .filter((line): line is string => line !== null)
     .join("\n");
 
-  const rows: InlineKeyboardButton[][] = [
+  const miniAppUrl = `${appUrl}/${params.locale}/tg`;
+  const rows: InlineKeyboardButton[][] = [];
+  if (appUrl.startsWith("https://")) {
+    rows.push([
+      {
+        text:
+          params.locale === "pt-BR"
+            ? "⚡ Abrir Loja Mini App"
+            : "⚡ Open Mini App Store",
+        web_app: { url: miniAppUrl },
+      },
+    ]);
+  }
+  rows.push(
     [
       { text: d.btnBrowseShop, callback_data: "m:shop" },
       { text: d.btnFeatured, callback_data: "m:feat" },
@@ -308,8 +321,8 @@ async function renderHome(params: {
       { text: d.btnWallet, callback_data: "m:wlt" },
       { text: d.btnOrders, callback_data: "m:ords" },
     ],
-    [{ text: d.btnSearch, callback_data: "m:srch" }],
-  ];
+    [{ text: d.btnSearch, callback_data: "m:srch" }]
+  );
   if (isPublicButtonUrl(webUrl)) {
     rows[rows.length - 1].push({ text: d.btnOpenWebsite, url: webUrl });
   }

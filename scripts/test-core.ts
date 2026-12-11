@@ -51,7 +51,13 @@ import {
   resetCanbosoRateLimitStateForTests,
   validateOrderSupplierInputs,
 } from "../src/lib/suppliers/canboso";
-import { computeTelegramHash, verifyTelegramLogin } from "../src/lib/telegram-auth";
+import { auth } from "../src/lib/auth";
+import {
+  computeTelegramHash,
+  computeTelegramWebAppHash,
+  verifyTelegramLogin,
+  verifyTelegramWebAppInitData,
+} from "../src/lib/telegram-auth";
 import { verifyTelegramWebhookSecret } from "../src/lib/telegram/api";
 import { handleTelegramUpdate } from "../src/lib/telegram/bot";
 import {
@@ -2948,8 +2954,122 @@ async function runTests() {
       .where(inArray(products.id, [chProdInStockId, chProdOosId, chProdSpotlightId]));
   }
 
+  // 16. Telegram Mini App initData HMAC verification & Better Auth Bearer session exchange
+  const tmaBotToken = "99887766:MiniAppTestBotTokenSecret";
+  const tmaUserIdNum = 900112233;
+  const tmaNowSec = Math.floor(Date.now() / 1000);
+  const tmaUserJson = JSON.stringify({
+    id: tmaUserIdNum,
+    first_name: "Mini",
+    last_name: "Shopper",
+    username: "minishopper",
+    language_code: "en",
+  });
+  const tmaParams = new URLSearchParams({
+    query_id: "AAHdF6IQAAAAAN0XohDhrOrc",
+    user: tmaUserJson,
+    auth_date: String(tmaNowSec),
+    start_param: "p_test123",
+  });
+  const tmaValidHash = computeTelegramWebAppHash(tmaParams, tmaBotToken);
+  tmaParams.set("hash", tmaValidHash);
+  const tmaValidInitData = tmaParams.toString();
+
+  const verifiedOk = verifyTelegramWebAppInitData(
+    tmaValidInitData,
+    tmaBotToken,
+    tmaNowSec
+  );
+  assert.equal(verifiedOk.ok, true, "Valid TMA initData should verify");
+  if (verifiedOk.ok) {
+    assert.equal(verifiedOk.user.id, String(tmaUserIdNum));
+    assert.equal(verifiedOk.user.username, "minishopper");
+    assert.equal(verifiedOk.startParam, "p_test123");
+  }
+
+  // Tampered hash -> rejected
+  const tamperedHashParams = new URLSearchParams(tmaValidInitData);
+  tamperedHashParams.set("hash", "f".repeat(64));
+  assert.equal(
+    verifyTelegramWebAppInitData(tamperedHashParams.toString(), tmaBotToken, tmaNowSec).ok,
+    false,
+    "Tampered TMA hash must fail"
+  );
+
+  // Tampered user -> rejected
+  const tamperedUserParams = new URLSearchParams(tmaValidInitData);
+  tamperedUserParams.set(
+    "user",
+    JSON.stringify({ id: 999999, first_name: "Attacker" })
+  );
+  assert.equal(
+    verifyTelegramWebAppInitData(tamperedUserParams.toString(), tmaBotToken, tmaNowSec).ok,
+    false,
+    "Tampered TMA user must fail"
+  );
+
+  // Expired auth_date -> rejected
+  assert.equal(
+    verifyTelegramWebAppInitData(
+      tmaValidInitData,
+      tmaBotToken,
+      tmaNowSec + 90_000
+    ).ok,
+    false,
+    "Expired TMA auth_date must fail"
+  );
+
+  // Wrong bot token -> rejected
+  assert.equal(
+    verifyTelegramWebAppInitData(tmaValidInitData, "123:WrongBotToken", tmaNowSec).ok,
+    false,
+    "Wrong bot token must fail"
+  );
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = tmaBotToken;
+    const baseUrl = process.env.BETTER_AUTH_URL || "http://localhost:3000";
+    const req = new Request(`${baseUrl}/api/auth/telegram/webapp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({ initData: tmaValidInitData }),
+    });
+    const res = await auth.handler(req);
+    assert.equal(res.status, 200, "POST /api/auth/telegram/webapp should return 200");
+    const json = (await res.json()) as {
+      ok?: boolean;
+      token?: string;
+      startParam?: string;
+      user?: { id: string; telegramId?: string; telegramUsername?: string };
+    };
+    assert.equal(json.ok, true);
+    assert.ok(json.token, "Should issue Better Auth session token");
+    assert.equal(json.startParam, "p_test123");
+    assert.equal(json.user?.telegramId, String(tmaUserIdNum));
+
+    // Verify Bearer token authenticates subsequent API calls via Better Auth
+    const bearerSession = await auth.api.getSession({
+      headers: new Headers({
+        Authorization: `Bearer ${json.token}`,
+      }),
+    });
+    assert.equal(
+      bearerSession?.user?.id,
+      json.user?.id,
+      "Bearer session token must resolve exact Telegram Mini App user"
+    );
+  } finally {
+    delete process.env.TELEGRAM_BOT_TOKEN;
+    await db
+      .delete(user)
+      .where(eq(user.telegramId, String(tmaUserIdNum)));
+  }
+
   console.log(
-    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata, wallet, Canboso integration, Telegram alerts, bot settings & broadcasts, channel automation & 10k scheduler, dynamic payment methods)."
+    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata, wallet, Canboso integration, Telegram alerts, bot settings & broadcasts, channel automation & 10k scheduler, Telegram Mini App initData & Bearer auth, dynamic payment methods)."
   );
   } finally {
     if (prevTelegramBotToken !== undefined) {
