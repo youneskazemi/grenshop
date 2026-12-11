@@ -177,6 +177,7 @@
     "addressLabel": "Địa chỉ nạp tiền",
     "copyAddress": "Sao chép địa chỉ",
     "copied": "Đã chép",
+    "copyFailed": "Không thể sao chép. Hãy chọn và sao chép văn bản theo cách thủ công.",
     "expiresLabel": "Thời hạn thanh toán",
     "expiredText": "Đã hết hạn",
     "pollNote": "Tự động kiểm tra blockchain mỗi 5 giây.",

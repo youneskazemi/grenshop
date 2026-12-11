@@ -177,6 +177,7 @@
     "addressLabel": "Endereco de deposito",
     "copyAddress": "Copiar endereco",
     "copied": "Copiado",
+    "copyFailed": "Não foi possível copiar. Selecione o texto e copie manualmente.",
     "expiresLabel": "Janela do pagamento",
     "expiredText": "Expirado",
     "pollNote": "Atualizando status na blockchain automaticamente a cada 5 segundos.",

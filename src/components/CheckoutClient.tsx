@@ -19,6 +19,7 @@ import type {
   PaymentStatus,
 } from "@/db/schema";
 import { NetworkIcon } from "@/components/NetworkIcon";
+import { useCopyToast } from "@/components/ToastProvider";
 import { formatNetworkDisplay } from "@/lib/payments/presets";
 import {
   getPublicTelegramSupportHandle,
@@ -120,19 +121,12 @@ export function CheckoutClient({
     return () => clearInterval(timer);
   }, [order.expiresAt]);
 
+  const copyWithToast = useCopyToast();
   const copyText = async (value: string, target: "addr" | "code") => {
-    try {
-      await navigator.clipboard.writeText(value);
-      if (target === "addr") {
-        setCopiedAddr(true);
-        setTimeout(() => setCopiedAddr(false), 2000);
-      } else {
-        setCopiedCode(true);
-        setTimeout(() => setCopiedCode(false), 2000);
-      }
-    } catch {
-      // Clipboard unavailable.
-    }
+    if (!(await copyWithToast(value))) return;
+    const setCopied = target === "addr" ? setCopiedAddr : setCopiedCode;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   const simulatePayment = async (status: "confirmed" | "underpaid" | "expired") => {

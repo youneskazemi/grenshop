@@ -5,6 +5,7 @@ import { JetBrains_Mono, Manrope, Sora } from "next/font/google";
 import { notFound } from "next/navigation";
 import { StorefrontShell } from "@/components/StorefrontShell";
 import { ThemeProvider } from "@/components/ThemeProvider";
+import { ToastProvider } from "@/components/ToastProvider";
 import { getLocaleDir, routing } from "@/i18n/routing";
 import { getServerSession } from "@/lib/auth";
 import { getUserWalletBalance } from "@/lib/wallet/service";
@@ -99,9 +100,11 @@ export default async function LocaleLayout({
       <body suppressHydrationWarning className="min-h-screen flex flex-col antialiased">
         <ThemeProvider>
           <NextIntlClientProvider locale={locale} messages={messages}>
-            <StorefrontShell locale={locale} sessionUser={sessionUser}>
-              {children}
-            </StorefrontShell>
+            <ToastProvider>
+              <StorefrontShell locale={locale} sessionUser={sessionUser}>
+                {children}
+              </StorefrontShell>
+            </ToastProvider>
           </NextIntlClientProvider>
         </ThemeProvider>
       </body>

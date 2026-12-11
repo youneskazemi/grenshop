@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Check, Copy } from "@phosphor-icons/react";
+import { useCopyToast } from "@/components/ToastProvider";
 
 export function CopyInlineButton({
   value,
@@ -13,15 +14,12 @@ export function CopyInlineButton({
   copiedLabel: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const copyWithToast = useCopyToast();
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Ignore clipboard permission errors
-    }
+    if (!(await copyWithToast(value))) return;
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
   };
 
   return (

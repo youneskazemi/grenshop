@@ -9,7 +9,6 @@
     "start": "next start",
     "lint": "next lint",
     "db:push": "node --env-file=.env ./node_modules/drizzle-kit/bin.cjs push",
-    "db:seed": "tsx --env-file=.env src/db/seed.ts",
     "test:core": "tsx --env-file=.env scripts/test-core.ts",
     "bot:dev": "tsx --env-file=.env scripts/bot-polling.ts"
   },

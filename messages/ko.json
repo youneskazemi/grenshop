@@ -177,6 +177,7 @@
     "addressLabel": "입금 주소",
     "copyAddress": "주소 복사",
     "copied": "복사됨",
+    "copyFailed": "복사하지 못했어요. 텍스트를 선택해 직접 복사해 주세요.",
     "expiresLabel": "결제 제한 시간",
     "expiredText": "만료됨",
     "pollNote": "5초마다 블록체인 상태를 자동 확인합니다.",

@@ -458,36 +458,55 @@ async function runTests() {
   // 4. End-to-end DB idempotency test for processPaymentWebhookEvent
   const testOrderId = `test_ord_${crypto.randomUUID()}`;
   const testOrderNumber = `GS-TEST-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
-  const productId = "prod_steam_20";
-
-  const [beforeStock] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(codeInventory)
-    .where(sql`${codeInventory.productId} = ${productId} AND ${codeInventory.status} = 'available'`);
-
-  assert.ok((beforeStock?.count ?? 0) >= 2, "Need at least 2 seeded codes for idempotency check");
-
-  await db.insert(orders).values({
-    id: testOrderId,
-    orderNumber: testOrderNumber,
-    customerEmail: "test-idempotency@grenshop.local",
-    productId,
-    quantity: 2,
-    unitPriceCents: 2050,
-    totalPriceCents: 4100,
-    currency: "USDT",
-    network: "TRC20",
-    paymentProvider: "sandbox",
-    providerPaymentId: `sbx_${testOrderId}`,
-    payAddress: "TSandboxTEST",
-    payAmount: "41.00",
-    paymentStatus: "pending",
-    fulfillmentStatus: "unfulfilled",
-    idempotencyKey: `idem_${testOrderId}`,
-    expiresAt: new Date(Date.now() + 1800_000),
+  const productId = `test_product_${crypto.randomUUID()}`;
+  await db.insert(products).values({
+    id: productId,
+    slug: productId,
+    category: "gift_cards",
+    titleEn: "Webhook test product",
+    titlePt: "Webhook test product",
+    summaryEn: "Test fixture",
+    summaryPt: "Test fixture",
+    descriptionEn: "Test fixture",
+    descriptionPt: "Test fixture",
+    region: "Global",
+    denomination: "$20",
+    priceCents: 2050,
+    fulfillmentMode: "instant_code",
+    deliveryEstimateEn: "Instant",
+    deliveryEstimatePt: "Instant",
+    active: false,
   });
 
   try {
+    await db.insert(codeInventory).values(
+      [1, 2].map((n) => ({
+        id: crypto.randomUUID(),
+        productId,
+        codeValue: `${productId}_${n}`,
+        status: "available" as const,
+      }))
+    );
+    await db.insert(orders).values({
+      id: testOrderId,
+      orderNumber: testOrderNumber,
+      customerEmail: "test-idempotency@grenshop.local",
+      productId,
+      quantity: 2,
+      unitPriceCents: 2050,
+      totalPriceCents: 4100,
+      currency: "USDT",
+      network: "TRC20",
+      paymentProvider: "sandbox",
+      providerPaymentId: `sbx_${testOrderId}`,
+      payAddress: "TSandboxTEST",
+      payAmount: "41.00",
+      paymentStatus: "pending",
+      fulfillmentStatus: "unfulfilled",
+      idempotencyKey: `idem_${testOrderId}`,
+      expiresAt: new Date(Date.now() + 1800_000),
+    });
+
     const first = await processPaymentWebhookEvent({
       provider: "sandbox",
       orderId: testOrderId,
@@ -517,13 +536,10 @@ async function runTests() {
       .where(eq(codeInventory.orderId, testOrderId));
     assert.equal(claimed.length, 2, "Duplicate webhook must never claim extra codes");
   } finally {
-    // Restore claimed codes and delete temporary test order/events.
-    await db
-      .update(codeInventory)
-      .set({ status: "available", orderId: null, deliveredAt: null })
-      .where(eq(codeInventory.orderId, testOrderId));
+    await db.delete(codeInventory).where(eq(codeInventory.productId, productId));
     await db.delete(paymentEvents).where(eq(paymentEvents.orderId, testOrderId));
     await db.delete(orders).where(eq(orders.id, testOrderId));
+    await db.delete(products).where(eq(products.id, productId));
   }
 
   // 5. Bulk catalog update (status, category, delivery, featured, price adjustments)

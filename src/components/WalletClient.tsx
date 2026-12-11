@@ -12,6 +12,7 @@ import {
 } from "@phosphor-icons/react";
 import { useTranslations } from "next-intl";
 import { NetworkIcon } from "@/components/NetworkIcon";
+import { useCopyToast } from "@/components/ToastProvider";
 import { useRouter } from "@/i18n/navigation";
 import type {
   PaymentStatus,
@@ -245,14 +246,11 @@ export function WalletClient({
     }
   };
 
+  const copyWithToast = useCopyToast();
   const copyAddress = async (addr: string) => {
-    try {
-      await navigator.clipboard.writeText(addr);
-      setCopiedAddr(true);
-      window.setTimeout(() => setCopiedAddr(false), 2000);
-    } catch {
-      // Clipboard unavailable.
-    }
+    if (!(await copyWithToast(addr))) return;
+    setCopiedAddr(true);
+    window.setTimeout(() => setCopiedAddr(false), 2000);
   };
 
   const formatTimer = (sec: number) => {

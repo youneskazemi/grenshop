@@ -177,6 +177,7 @@
     "addressLabel": "Deposit address",
     "copyAddress": "Copy address",
     "copied": "Copied",
+    "copyFailed": "Couldn't copy. Select the text and copy it manually.",
     "expiresLabel": "Payment window",
     "expiredText": "Expired",
     "pollNote": "Checking blockchain status automatically every 5 seconds.",

@@ -47,6 +47,7 @@ import { LocaleFlag } from "@/components/LocaleFlag";
 import { NetworkIcon } from "@/components/NetworkIcon";
 import { ProductArtwork } from "@/components/ProductArtwork";
 import { useTheme } from "@/components/ThemeProvider";
+import { useCopyToast } from "@/components/ToastProvider";
 import { usePathname, useRouter } from "@/i18n/navigation";
 import { LOCALE_META } from "@/i18n/routing";
 import type { ProductWithStock } from "@/lib/catalog";
@@ -644,8 +645,9 @@ export function TelegramMiniApp({
     return () => clearInterval(timer);
   }, [activeTopup, authHeaders, user?.walletBalanceCents]);
 
-  const copyText = (key: string, text: string) => {
-    void navigator.clipboard.writeText(text);
+  const copyWithToast = useCopyToast();
+  const copyText = async (key: string, text: string) => {
+    if (!(await copyWithToast(text))) return;
     tmaHaptic("select");
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1800);

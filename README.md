@@ -48,19 +48,15 @@ GrenShop operates as an independent digital reseller and is not affiliated with,
    pnpm db:push
    ```
 
-4. Seed sample catalog products:
-
-   ```bash
-   pnpm db:seed
-   ```
-
-5. Start the development server (runs both the Next.js web app and Telegram bot polling together when `TELEGRAM_BOT_TOKEN` is configured):
+4. Start the development server (runs both the Next.js web app and Telegram bot polling together when `TELEGRAM_BOT_TOKEN` is configured):
 
    ```bash
    pnpm dev
    ```
 
    Open `http://localhost:3000` (redirects to `/en`). To run only the web server without bot polling, use `pnpm dev:web`.
+
+5. To populate the catalog, configure `CANBOSO_API_KEY` and run the Canboso catalog sync from Admin.
 
 ## Available Scripts
 
@@ -73,7 +69,6 @@ GrenShop operates as an independent digital reseller and is not affiliated with,
 | `pnpm start` | `next start` | Start the production Next.js server |
 | `pnpm lint` | `next lint` | Run Next.js linting |
 | `pnpm db:push` | `node --env-file=.env ./node_modules/drizzle-kit/bin.cjs push` | Push Drizzle schema changes to PostgreSQL |
-| `pnpm db:seed` | `tsx --env-file=.env src/db/seed.ts` | Seed sample storefront products |
 | `pnpm test:core` | `tsx --env-file=.env scripts/test-core.ts` | Run core verification suite |
 
 ## Environment Variables
@@ -114,7 +109,7 @@ The repository includes `Dockerfile` (multi-stage `node:22-alpine` standalone bu
 
 Notes:
 - The `postgres` service in `docker-compose.yml` is internal to the Compose network (port `5432` is not published to the host by default), and `web` connects via `postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/grenshop`.
-- Ensure your target PostgreSQL database has the Drizzle schema pushed (`pnpm db:push`) and optional seed data loaded (`pnpm db:seed`) before serving traffic.
+- Push the Drizzle schema to the target PostgreSQL database (`pnpm db:push`), then sync the Canboso catalog from Admin before serving traffic.
 - **Telegram Bot in Production:** With `NEXT_PUBLIC_APP_URL=https://yourdomain.com` and `TELEGRAM_WEBHOOK_SECRET` set, open **Admin → Telegram Bot** and click **Register HTTPS Webhook** to point Telegram at `https://yourdomain.com/api/telegram/webhook` (no separate bot process needed). All bot behavior, stock alerts, DM toggles, maintenance mode, and announcements can be configured directly from that tab. For local development without an HTTPS tunnel, use `pnpm dev` or `pnpm bot:dev` for long-polling.
 
 ## Project Structure
