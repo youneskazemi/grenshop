@@ -55,7 +55,7 @@ export async function generateMetadata({
   };
 }
 
-const THEME_INIT_SCRIPT = `(function(){try{if(localStorage.getItem('grenshop-theme')==='dark'){document.documentElement.classList.add('dark');}}catch(e){}})();`;
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('grenshop-theme');if(t==='light'){document.documentElement.classList.remove('dark');}else{document.documentElement.classList.add('dark');}}catch(e){}})();`;
 
 export default async function LocaleLayout({
   children,
@@ -92,7 +92,7 @@ export default async function LocaleLayout({
     <html
       lang={locale}
       suppressHydrationWarning
-      className={`${sora.variable} ${manrope.variable} ${jetbrainsMono.variable}`}
+      className={`dark ${sora.variable} ${manrope.variable} ${jetbrainsMono.variable}`}
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
