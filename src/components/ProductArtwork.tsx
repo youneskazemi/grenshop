@@ -11,6 +11,7 @@ interface ProductArtworkProps {
   collectionLabel: string;
   title: string;
   variant?: "card" | "detail";
+  compact?: boolean;
   badge?: ReactNode;
 }
 
@@ -21,6 +22,7 @@ export function ProductArtwork({
   collectionLabel,
   title,
   variant = "card",
+  compact = false,
   badge,
 }: ProductArtworkProps) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -47,6 +49,21 @@ export function ProductArtwork({
       );
     }
 
+    if (compact) {
+      return (
+        <div className="relative h-24 w-full overflow-hidden border-b border-[var(--border)] bg-[var(--surface-subtle)]">
+          <img
+            src={trimmedUrl}
+            alt={title}
+            loading="lazy"
+            onError={() => setImgFailed(true)}
+            className="w-full h-full object-cover"
+          />
+          {badge && <div className="absolute top-2 right-2">{badge}</div>}
+        </div>
+      );
+    }
+
     return (
       <div className="relative h-28 w-full overflow-hidden border-b border-[var(--border)] bg-[var(--surface-subtle)]">
         <img
@@ -63,6 +80,20 @@ export function ProductArtwork({
 
   if (variant === "detail") {
     return null;
+  }
+
+  if (compact) {
+    return (
+      <div className="px-3 py-2.5 border-b border-[var(--border)] bg-[var(--surface-subtle)]/70 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <BrandMark brandId={brandId} size="sm" />
+          <span className="text-[11px] font-semibold text-[var(--ink)] truncate">
+            {brandLabel}
+          </span>
+        </div>
+        {badge && <div className="shrink-0">{badge}</div>}
+      </div>
+    );
   }
 
   return (

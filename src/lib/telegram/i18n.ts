@@ -3,6 +3,14 @@ import type { BotCommand } from "@/lib/telegram/api";
 
 export type BotLocale = "en" | "pt-BR";
 
+export const SUPPORTED_BOT_LOCALES: ReadonlyArray<{
+  code: BotLocale;
+  label: string;
+}> = [
+  { code: "en", label: "🇺🇸 English" },
+  { code: "pt-BR", label: "🇧🇷 Português (BR)" },
+];
+
 export const COLLECTION_ICONS: Record<StorefrontCollectionId, string> = {
   ai_tools: "🤖",
   ai_media: "🎬",
@@ -161,7 +169,7 @@ const EN: BotDictionary = {
   replySearch: "🔎 Search",
   replyWallet: "💰 Wallet",
   replyOrders: "📦 My Orders",
-  replyLang: "🌐 EN / PT-BR",
+  replyLang: "🌐 Language",
   replySupport: "💬 Support",
   collections: {
     ai_tools: "AI & API Credits",
@@ -383,7 +391,7 @@ const PT: BotDictionary = {
   replySearch: "🔎 Buscar",
   replyWallet: "💰 Carteira",
   replyOrders: "📦 Meus Pedidos",
-  replyLang: "🌐 EN / PT-BR",
+  replyLang: "🌐 Idioma",
   replySupport: "💬 Suporte",
   collections: {
     ai_tools: "IA e Creditos API",

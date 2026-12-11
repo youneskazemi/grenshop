@@ -10,21 +10,36 @@ import {
 } from "react";
 import {
   ArrowLeft,
+  ArrowRight,
   ArrowsClockwise,
+  CaretDown,
+  CaretLeft,
+  CaretRight,
   Check,
   CheckCircle,
   Clock,
+  Cloud,
+  Code,
   Copy,
+  FilmStrip,
+  Gift,
   GlobeHemisphereWest,
   Headset,
+  ImageSquare,
   Key,
   Lightning,
   MagnifyingGlass,
+  Moon,
+  MusicNotes,
   Package,
   QrCode,
+  ShieldCheck,
   ShoppingBag,
   Sparkle,
+  Sun,
   Wallet,
+  Warning,
+  X,
 } from "@phosphor-icons/react";
 import { useTranslations } from "next-intl";
 import { BrandLogo } from "@/components/BrandLogo";
@@ -41,10 +56,12 @@ import {
   type PaymentMethodDTO,
 } from "@/lib/payments/presets";
 import {
+  buildPageNumbers,
   classifyProduct,
   cleanProductTitle,
   COLLECTION_ORDER,
   parseProductDescription,
+  type BrandId,
   type StorefrontCollectionId,
 } from "@/lib/product-catalog-meta";
 import {
@@ -143,6 +160,40 @@ interface TelegramMiniAppProps {
 }
 
 const BEARER_STORAGE_KEY = "grenshop_tma_bearer";
+const TMA_PER_PAGE = 12;
+const MINI_APP_LOCALES = [
+  { code: "en", label: "English", short: "EN" },
+  { code: "pt-BR", label: "Português (BR)", short: "PT" },
+] as const;
+
+function formatCountdown(expiresAtIso: string, nowMs: number): string | null {
+  const diffSec = Math.floor((new Date(expiresAtIso).getTime() - nowMs) / 1000);
+  if (!Number.isFinite(diffSec) || diffSec <= 0) return null;
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function renderCollectionIcon(id: StorefrontCollectionId) {
+  switch (id) {
+    case "ai_tools":
+      return <Sparkle size={13} weight="duotone" aria-hidden="true" />;
+    case "ai_media":
+      return <FilmStrip size={13} weight="duotone" aria-hidden="true" />;
+    case "design_editing":
+      return <ImageSquare size={13} weight="duotone" aria-hidden="true" />;
+    case "vpn_security":
+      return <ShieldCheck size={13} weight="duotone" aria-hidden="true" />;
+    case "streaming":
+      return <MusicNotes size={13} weight="duotone" aria-hidden="true" />;
+    case "software_office":
+      return <Key size={13} weight="duotone" aria-hidden="true" />;
+    case "cloud_accounts":
+      return <Cloud size={13} weight="duotone" aria-hidden="true" />;
+    case "gift_cards":
+      return <Gift size={13} weight="duotone" aria-hidden="true" />;
+  }
+}
 
 export function TelegramMiniApp({
   locale,
@@ -153,12 +204,13 @@ export function TelegramMiniApp({
   startParamFromUrl,
 }: TelegramMiniAppProps) {
   const t = useTranslations("tma");
-  const tCol = useTranslations("collections");
+  const tCatalog = useTranslations("catalog");
   const tWallet = useTranslations("wallet");
-  const { theme } = useTheme();
+  const { theme, toggleTheme } = useTheme();
   const router = useRouter();
   const pathname = usePathname();
   const isPt = locale === "pt-BR";
+  const catalogTopRef = useRef<HTMLDivElement | null>(null);
 
   const [tab, setTab] = useState<"shop" | "wallet" | "orders">("shop");
   const [user, setUser] = useState<MiniAppUser | null>(initialUser);
@@ -180,6 +232,12 @@ export function TelegramMiniApp({
   const [activeCollection, setActiveCollection] = useState<
     "all" | StorefrontCollectionId
   >("all");
+  const [activeBrand, setActiveBrand] = useState<"all" | BrandId>("all");
+  const [inStockOnly, setInStockOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<"featured" | "price_asc" | "price_desc">(
+    "featured"
+  );
+  const [currentPage, setCurrentPage] = useState(1);
   const [selectedProduct, setSelectedProduct] =
     useState<ProductWithStock | null>(null);
   const [activeInvoice, setActiveInvoice] = useState<ActiveInvoiceState | null>(
@@ -214,7 +272,25 @@ export function TelegramMiniApp({
 
   // UI feedback
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const [invoiceRefreshing, setInvoiceRefreshing] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const langMenuRef = useRef<HTMLDivElement | null>(null);
   const deepLinkAppliedRef = useRef(false);
+
+  useEffect(() => {
+    if (!langMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        langMenuRef.current &&
+        !langMenuRef.current.contains(e.target as Node)
+      ) {
+        setLangMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [langMenuOpen]);
 
   const authHeaders = useCallback((): Record<string, string> => {
     const h: Record<string, string> = {};
@@ -439,6 +515,57 @@ export function TelegramMiniApp({
     setCheckoutError(null);
   }, [selectedProduct]);
 
+  const refreshActiveInvoice = useCallback(
+    async (orderId: string, email: string) => {
+      setInvoiceRefreshing(true);
+      try {
+        const res = await fetch(
+          `/api/orders/${orderId}?email=${encodeURIComponent(email)}`,
+          { headers: authHeaders(), cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          qrSvg?: string | null;
+          order?: {
+            paymentStatus: string;
+            fulfillmentStatus: string;
+            deliveredPayload: string | null;
+          };
+        };
+        if (!json.order) return;
+        setActiveInvoice((prev) =>
+          prev && prev.id === orderId
+            ? {
+                ...prev,
+                paymentStatus: json.order!.paymentStatus,
+                fulfillmentStatus: json.order!.fulfillmentStatus,
+                deliveredPayload: json.order!.deliveredPayload,
+                qrSvg: json.qrSvg ?? prev.qrSvg,
+              }
+            : prev
+        );
+        if (json.order.fulfillmentStatus === "fulfilled") {
+          tmaHaptic("success");
+          void refreshOrders();
+        }
+      } finally {
+        setInvoiceRefreshing(false);
+      }
+    },
+    [authHeaders, refreshOrders]
+  );
+
+  // Live 1s countdown clock only while an active invoice or top-up is pending
+  useEffect(() => {
+    const needsTick =
+      (activeInvoice && activeInvoice.paymentStatus === "pending") ||
+      (activeTopup && activeTopup.status !== "confirmed");
+    if (!needsTick) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [activeInvoice, activeTopup]);
+
   // Poll active crypto invoice every 5s while waiting payment/fulfillment
   useEffect(() => {
     if (!activeInvoice) return;
@@ -455,6 +582,7 @@ export function TelegramMiniApp({
       );
       if (!res.ok) return;
       const json = (await res.json()) as {
+        qrSvg?: string | null;
         order?: {
           paymentStatus: string;
           fulfillmentStatus: string;
@@ -469,6 +597,7 @@ export function TelegramMiniApp({
               paymentStatus: json.order!.paymentStatus,
               fulfillmentStatus: json.order!.fulfillmentStatus,
               deliveredPayload: json.order!.deliveredPayload,
+              qrSvg: json.qrSvg ?? prev.qrSvg,
             }
           : prev
       );
@@ -525,17 +654,46 @@ export function TelegramMiniApp({
     setTimeout(() => setCopiedKey(null), 1800);
   };
 
+  const availableBrands = useMemo(() => {
+    const counts = new Map<
+      BrandId,
+      { id: BrandId; label: string; count: number }
+    >();
+    for (const p of initialProducts) {
+      const meta = classifyProduct(p);
+      if (activeCollection !== "all" && meta.collection !== activeCollection) {
+        continue;
+      }
+      const prev = counts.get(meta.brandId);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        counts.set(meta.brandId, {
+          id: meta.brandId,
+          label: meta.brandLabel,
+          count: 1,
+        });
+      }
+    }
+    return Array.from(counts.values()).sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label)
+    );
+  }, [activeCollection, initialProducts]);
+
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return initialProducts.filter((p) => {
-      if (
-        activeCollection !== "all" &&
-        classifyProduct(p).collection !== activeCollection
-      ) {
+    const matched = initialProducts.filter((p) => {
+      const meta = classifyProduct(p);
+      if (activeCollection !== "all" && meta.collection !== activeCollection) {
+        return false;
+      }
+      if (activeBrand !== "all" && meta.brandId !== activeBrand) {
+        return false;
+      }
+      if (inStockOnly && p.availableStock !== null && p.availableStock <= 0) {
         return false;
       }
       if (!q) return true;
-      const meta = classifyProduct(p);
       return (
         p.titleEn.toLowerCase().includes(q) ||
         p.titlePt.toLowerCase().includes(q) ||
@@ -543,7 +701,68 @@ export function TelegramMiniApp({
         p.summaryEn.toLowerCase().includes(q)
       );
     });
-  }, [activeCollection, initialProducts, searchQuery]);
+
+    if (sortBy === "price_asc") {
+      return [...matched].sort((a, b) => a.priceCents - b.priceCents);
+    }
+    if (sortBy === "price_desc") {
+      return [...matched].sort((a, b) => b.priceCents - a.priceCents);
+    }
+    return [...matched].sort((a, b) => {
+      const aOos = a.availableStock !== null && a.availableStock <= 0 ? 1 : 0;
+      const bOos = b.availableStock !== null && b.availableStock <= 0 ? 1 : 0;
+      if (aOos !== bOos) return aOos - bOos;
+      if (a.featured !== b.featured) return a.featured ? -1 : 1;
+      return a.priceCents - b.priceCents;
+    });
+  }, [
+    activeBrand,
+    activeCollection,
+    inStockOnly,
+    initialProducts,
+    searchQuery,
+    sortBy,
+  ]);
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredProducts.length / TMA_PER_PAGE)
+  );
+  const safePage = Math.min(currentPage, totalPages);
+  const pagedProducts = useMemo(() => {
+    const start = (safePage - 1) * TMA_PER_PAGE;
+    return filteredProducts.slice(start, start + TMA_PER_PAGE);
+  }, [filteredProducts, safePage]);
+
+  const pageNumbers = useMemo(
+    () => buildPageNumbers(safePage, totalPages),
+    [safePage, totalPages]
+  );
+
+  const hasActiveFilters =
+    Boolean(searchQuery.trim()) ||
+    activeCollection !== "all" ||
+    activeBrand !== "all" ||
+    inStockOnly ||
+    sortBy !== "featured";
+
+  const pendingOrdersCount = useMemo(
+    () =>
+      myOrders.filter(
+        (o) =>
+          o.paymentStatus === "pending" ||
+          o.paymentStatus === "confirming" ||
+          (o.paymentStatus === "confirmed" && o.fulfillmentStatus !== "fulfilled")
+      ).length,
+    [myOrders]
+  );
+
+  const changePage = (nextPage: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, nextPage));
+    setCurrentPage(clamped);
+    tmaHaptic("select");
+    catalogTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   const selectedProductSiblings = useMemo(() => {
     if (!selectedProduct) return [];
@@ -807,10 +1026,16 @@ export function TelegramMiniApp({
   const supportHandle = getPublicTelegramSupportHandle();
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)] flex flex-col">
+    <div className="min-h-[var(--tg-viewport-stable-height,100dvh)] w-full overflow-x-clip bg-[var(--bg)] text-[var(--ink)] flex flex-col">
       {/* Sticky Mini App Header */}
-      <header className="sticky top-0 z-30 bg-[var(--midnight)] text-white border-b border-white/10">
-        <div className="max-w-2xl mx-auto px-3.5 h-14 flex items-center justify-between gap-2">
+      <header
+        style={{
+          paddingTop:
+            "calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))",
+        }}
+        className="sticky top-0 z-30 bg-[var(--midnight)]/95 backdrop-blur-md text-white border-b border-white/10"
+      >
+        <div className="w-full max-w-5xl mx-auto px-3.5 sm:px-5 h-14 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => {
@@ -850,14 +1075,74 @@ export function TelegramMiniApp({
               type="button"
               onClick={() => {
                 tmaHaptic("select");
-                router.replace(pathname, { locale: isPt ? "en" : "pt-BR" });
+                toggleTheme();
               }}
-              aria-label="Switch language"
-              className="min-h-9 px-2 inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white cursor-pointer"
+              aria-label={t("toggleThemeAria")}
+              className="min-h-9 min-w-9 inline-flex items-center justify-center rounded-lg bg-white/10 hover:bg-white/15 text-white cursor-pointer"
             >
-              <GlobeHemisphereWest size={14} aria-hidden="true" />
-              <span>{isPt ? "PT" : "EN"}</span>
+              {theme === "dark" ? (
+                <Sun size={15} weight="duotone" aria-hidden="true" />
+              ) : (
+                <Moon size={15} weight="duotone" aria-hidden="true" />
+              )}
             </button>
+
+            <div className="relative" ref={langMenuRef}>
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={langMenuOpen}
+                aria-label="Language"
+                onClick={() => {
+                  tmaHaptic("tap");
+                  setLangMenuOpen((v) => !v);
+                }}
+                className="min-h-9 px-2 inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white cursor-pointer"
+              >
+                <GlobeHemisphereWest size={14} aria-hidden="true" />
+                <span>
+                  {MINI_APP_LOCALES.find((l) => l.code === locale)?.short ??
+                    "EN"}
+                </span>
+                <CaretDown size={11} weight="bold" aria-hidden="true" />
+              </button>
+
+              {langMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-1.5 w-44 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 z-40"
+                >
+                  {MINI_APP_LOCALES.map((item) => {
+                    const active = item.code === locale;
+                    return (
+                      <button
+                        key={item.code}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        onClick={() => {
+                          tmaHaptic("select");
+                          setLangMenuOpen(false);
+                          if (!active) {
+                            router.replace(pathname, { locale: item.code });
+                          }
+                        }}
+                        className={`w-full min-h-9 px-2.5 rounded-lg flex items-center justify-between gap-2 text-xs font-semibold cursor-pointer ${
+                          active
+                            ? "bg-[var(--surface-subtle)] text-[var(--violet-brand)]"
+                            : "text-[var(--ink)] hover:bg-[var(--bg)]"
+                        }`}
+                      >
+                        <span>{item.label}</span>
+                        {active && (
+                          <Check size={13} weight="bold" aria-hidden="true" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -872,7 +1157,7 @@ export function TelegramMiniApp({
       </header>
 
       {/* Main Scrollable Viewport */}
-      <main className="flex-1 w-full max-w-2xl mx-auto px-3.5 pt-4 pb-24 space-y-4">
+      <main className="flex-1 w-full max-w-5xl mx-auto px-3.5 sm:px-5 pt-4 pb-24 space-y-4">
         {/* Browser Preview Notice when opened outside Telegram WebView */}
         {authStatus === "guest" && !isInsideTelegram && (
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -891,7 +1176,7 @@ export function TelegramMiniApp({
 
         {/* Active Crypto Invoice / Fulfillment View */}
         {activeInvoice ? (
-          <section className="space-y-4">
+          <section className="max-w-2xl mx-auto space-y-4">
             <button
               type="button"
               onClick={() => setActiveInvoice(null)}
@@ -901,8 +1186,8 @@ export function TelegramMiniApp({
               <span>{t("backToProduct")}</span>
             </button>
 
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-4">
-              <div className="flex items-start justify-between gap-3">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="font-mono-code text-xs text-[var(--ink-muted)]">
                     {activeInvoice.orderNumber}
@@ -911,21 +1196,40 @@ export function TelegramMiniApp({
                     {activeInvoice.productTitle}
                   </h1>
                 </div>
-                <span
-                  className={`px-2.5 py-1 rounded text-xs font-semibold ${
-                    activeInvoice.fulfillmentStatus === "fulfilled"
-                      ? "bg-[var(--mint-bg)] text-[var(--mint-ink)]"
-                      : activeInvoice.paymentStatus === "expired"
-                        ? "bg-[var(--danger-bg)] text-[var(--danger)]"
-                        : "bg-[var(--warning-bg)] text-[var(--warning-ink)]"
-                  }`}
-                >
-                  {activeInvoice.fulfillmentStatus === "fulfilled"
-                    ? t("statusDelivered")
-                    : activeInvoice.paymentStatus === "confirming"
-                      ? t("statusConfirming")
-                      : t("statusAwaitingPay")}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {activeInvoice.fulfillmentStatus !== "fulfilled" &&
+                    activeInvoice.paymentStatus === "pending" && (() => {
+                      const remaining = formatCountdown(
+                        activeInvoice.expiresAt,
+                        nowMs
+                      );
+                      return (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--surface-subtle)] border border-[var(--border)] font-mono-code text-[11px] font-semibold text-[var(--ink-muted)] tabular-nums">
+                          <Clock size={12} aria-hidden="true" />
+                          <span>
+                            {remaining
+                              ? t("invoiceExpiresIn", { time: remaining })
+                              : t("invoiceExpired")}
+                          </span>
+                        </span>
+                      );
+                    })()}
+                  <span
+                    className={`px-2.5 py-1 rounded text-xs font-semibold ${
+                      activeInvoice.fulfillmentStatus === "fulfilled"
+                        ? "bg-[var(--mint-bg)] text-[var(--mint-ink)]"
+                        : activeInvoice.paymentStatus === "expired"
+                          ? "bg-[var(--danger-bg)] text-[var(--danger)]"
+                          : "bg-[var(--warning-bg)] text-[var(--warning-ink)]"
+                    }`}
+                  >
+                    {activeInvoice.fulfillmentStatus === "fulfilled"
+                      ? t("statusDelivered")
+                      : activeInvoice.paymentStatus === "confirming"
+                        ? t("statusConfirming")
+                        : t("statusAwaitingPay")}
+                  </span>
+                </div>
               </div>
 
               {activeInvoice.deliveredPayload ? (
@@ -1028,17 +1332,40 @@ export function TelegramMiniApp({
                     </div>
                   </div>
 
-                  {isSandbox && activeInvoice.paymentStatus === "pending" && (
-                    <button
-                      type="button"
-                      disabled={checkoutBusy}
-                      onClick={() =>
-                        void handleSandboxSimulateOrder(activeInvoice)
-                      }
-                      className="w-full min-h-11 rounded-lg bg-[var(--violet-cta)] hover:bg-[var(--violet-cta-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      {t("sandboxSimulatePaid")}
-                    </button>
+                  {activeInvoice.fulfillmentStatus !== "fulfilled" && (
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <button
+                        type="button"
+                        disabled={invoiceRefreshing}
+                        onClick={() =>
+                          void refreshActiveInvoice(
+                            activeInvoice.id,
+                            activeInvoice.customerEmail
+                          )
+                        }
+                        className="flex-1 min-h-10 px-4 inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] hover:border-[var(--violet-brand)] text-xs font-semibold text-[var(--ink)] cursor-pointer disabled:opacity-50"
+                      >
+                        <ArrowsClockwise
+                          size={14}
+                          weight="bold"
+                          className={invoiceRefreshing ? "animate-spin" : ""}
+                          aria-hidden="true"
+                        />
+                        <span>{t("checkStatusBtn")}</span>
+                      </button>
+                      {isSandbox && activeInvoice.paymentStatus === "pending" && (
+                        <button
+                          type="button"
+                          disabled={checkoutBusy}
+                          onClick={() =>
+                            void handleSandboxSimulateOrder(activeInvoice)
+                          }
+                          className="flex-1 min-h-10 px-4 rounded-lg bg-[var(--violet-cta)] hover:bg-[var(--violet-cta-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          {t("sandboxSimulatePaid")}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </>
               )}
@@ -1075,21 +1402,21 @@ export function TelegramMiniApp({
                 (user?.walletBalanceCents ?? 0) >= checkoutTotalCents;
 
               return (
-                <div className="space-y-4">
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                  <div className="lg:col-span-7 rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
                     <ProductArtwork
                       imageUrl={p.imageUrl}
                       brandId={meta.brandId}
                       brandLabel={meta.brandLabel}
-                      collectionLabel={tCol(meta.collection)}
+                      collectionLabel={tCatalog(`collection_${meta.collection}`)}
                       title={title}
                       variant="detail"
                     />
-                    <div className="p-4 space-y-3">
+                    <div className="p-4 sm:p-5 space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                            {meta.brandLabel} · {tCol(meta.collection)}
+                            {meta.brandLabel} · {tCatalog(`collection_${meta.collection}`)}
                           </div>
                           <h1 className="text-lg font-bold text-[var(--ink)] mt-0.5">
                             {title}
@@ -1138,6 +1465,55 @@ export function TelegramMiniApp({
                         )}
                       </div>
 
+                      {parsedDesc.vpnRequired && (
+                        <div className="rounded-lg border border-[var(--warning-ink)]/30 bg-[var(--warning-bg)] px-3 py-2.5 flex items-start gap-2 text-xs text-[var(--warning-ink)]">
+                          <Warning
+                            size={15}
+                            weight="fill"
+                            className="shrink-0 mt-0.5"
+                            aria-hidden="true"
+                          />
+                          <div>
+                            <div className="font-bold">
+                              {t("vpnRequiredTitle")}
+                            </div>
+                            <p className="opacity-90 leading-snug">
+                              {t("vpnRequiredBody")}
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      {parsedDesc.apiBaseUrl && (
+                        <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                              <Code size={12} weight="bold" aria-hidden="true" />
+                              <span>{t("apiEndpointLabel")}</span>
+                            </div>
+                            <div className="font-mono-code text-[11px] text-[var(--ink)] truncate">
+                              {parsedDesc.apiBaseUrl}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyText("apiBase", parsedDesc.apiBaseUrl!)
+                            }
+                            className="min-h-8 px-2.5 shrink-0 inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[11px] font-semibold text-[var(--ink)] cursor-pointer"
+                          >
+                            {copiedKey === "apiBase" ? (
+                              <Check size={12} weight="bold" aria-hidden="true" />
+                            ) : (
+                              <Copy size={12} aria-hidden="true" />
+                            )}
+                            <span>
+                              {copiedKey === "apiBase" ? t("copied") : t("copy")}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+
                       {parsedDesc.cleanedBody && (
                         <p className="text-xs leading-relaxed text-[var(--ink-muted)] whitespace-pre-line">
                           {parsedDesc.cleanedBody}
@@ -1177,7 +1553,7 @@ export function TelegramMiniApp({
                   </div>
 
                   {/* Checkout Form Card */}
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-4">
+                  <div className="lg:col-span-5 lg:sticky lg:top-20 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[var(--ink)]">
                         {t("quantityLabel")}
@@ -1233,7 +1609,7 @@ export function TelegramMiniApp({
                                     : "border-[var(--border)] bg-[var(--bg)] text-[var(--ink)]"
                                 }`}
                               >
-                                {m} mo
+                                {t("monthsShort", { count: m })}
                               </button>
                             ))}
                           </div>
@@ -1339,25 +1715,65 @@ export function TelegramMiniApp({
                         </span>
                       </div>
 
-                      {user && (
-                        <button
-                          type="button"
-                          disabled={checkoutBusy || outOfStock || !canPayWallet}
-                          onClick={() => void handleCheckout("wallet")}
-                          className="w-full min-h-11 px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--violet-cta)] hover:bg-[var(--violet-cta-hover)] disabled:opacity-45 text-white text-sm font-semibold cursor-pointer"
-                        >
-                          <Wallet size={16} weight="duotone" aria-hidden="true" />
-                          <span>
-                            {canPayWallet
-                              ? t("payWithWallet", {
-                                  bal: formatPriceUsdt(user.walletBalanceCents),
-                                })
-                              : t("insufficientWallet", {
-                                  bal: formatPriceUsdt(user.walletBalanceCents),
-                                })}
-                          </span>
-                        </button>
-                      )}
+                      {user &&
+                        (canPayWallet ? (
+                          <button
+                            type="button"
+                            disabled={checkoutBusy || outOfStock}
+                            onClick={() => void handleCheckout("wallet")}
+                            className="w-full min-h-11 px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--violet-cta)] hover:bg-[var(--violet-cta-hover)] disabled:opacity-45 text-white text-sm font-semibold cursor-pointer"
+                          >
+                            <Wallet size={16} weight="duotone" aria-hidden="true" />
+                            <span>
+                              {t("payWithWallet", {
+                                bal: formatPriceUsdt(user.walletBalanceCents),
+                              })}
+                            </span>
+                          </button>
+                        ) : (
+                          !outOfStock && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                tmaHaptic("tap");
+                                const shortfallUsd = Math.max(
+                                  1,
+                                  Math.ceil(
+                                    (checkoutTotalCents -
+                                      user.walletBalanceCents) /
+                                      100
+                                  )
+                                );
+                                setTopupAmountUsd(String(shortfallUsd));
+                                setSelectedProduct(null);
+                                setActiveInvoice(null);
+                                setTab("wallet");
+                              }}
+                              className="w-full min-h-11 px-4 inline-flex items-center justify-between gap-2 rounded-lg border border-[var(--violet-brand)]/50 bg-[var(--surface-subtle)] hover:border-[var(--violet-brand)] text-[var(--ink)] text-xs font-semibold cursor-pointer"
+                            >
+                              <span className="inline-flex items-center gap-2">
+                                <Wallet
+                                  size={15}
+                                  weight="duotone"
+                                  className="text-[var(--violet-brand)]"
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {t("topupWalletShortcut", {
+                                    bal: formatPriceUsdt(
+                                      user.walletBalanceCents
+                                    ),
+                                  })}
+                                </span>
+                              </span>
+                              <ArrowRight
+                                size={14}
+                                weight="bold"
+                                aria-hidden="true"
+                              />
+                            </button>
+                          )
+                        ))}
 
                       <button
                         type="button"
@@ -1390,7 +1806,28 @@ export function TelegramMiniApp({
           </section>
         ) : tab === "shop" ? (
           /* Shop Catalog Shelf */
-          <section className="space-y-3.5">
+          <section ref={catalogTopRef} className="space-y-3">
+            {/* Compact Live Counter Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
+                <span className="h-2 w-2 rounded-full bg-[var(--mint)]" />
+                <span className="tabular-nums">
+                  {t("liveItemsCount", { count: initialProducts.length })}
+                </span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {initialPaymentMethods.slice(0, 3).map((m) => (
+                  <span
+                    key={m.id}
+                    className="px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] font-mono-code text-[10px] font-semibold text-[var(--ink)]"
+                  >
+                    {formatMethodBadge(m.token, m.network)}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Search */}
             <div className="relative">
               <MagnifyingGlass
                 size={16}
@@ -1401,23 +1838,42 @@ export function TelegramMiniApp({
               <input
                 type="search"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentPage(1);
+                }}
                 placeholder={t("searchPlaceholder")}
-                className="w-full min-h-11 pl-9 pr-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm text-[var(--ink)]"
+                className="w-full min-h-11 pl-9 pr-9 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm text-[var(--ink)]"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setCurrentPage(1);
+                  }}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                >
+                  <X size={15} weight="bold" aria-hidden="true" />
+                </button>
+              )}
             </div>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            {/* Collections Row */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
               <button
                 type="button"
                 onClick={() => {
                   tmaHaptic("select");
                   setActiveCollection("all");
+                  setActiveBrand("all");
+                  setCurrentPage(1);
                 }}
                 className={`min-h-9 px-3 rounded-lg border text-xs font-semibold whitespace-nowrap cursor-pointer ${
                   activeCollection === "all"
                     ? "bg-[var(--violet-cta)] border-[var(--violet-cta)] text-white"
-                    : "bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)]"
+                    : "bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:border-[var(--violet-brand)]"
                 }`}
               >
                 {t("allCollections")} ({initialProducts.length})
@@ -1434,17 +1890,117 @@ export function TelegramMiniApp({
                     onClick={() => {
                       tmaHaptic("select");
                       setActiveCollection(colId);
+                      setActiveBrand("all");
+                      setCurrentPage(1);
                     }}
-                    className={`min-h-9 px-3 rounded-lg border text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                    className={`min-h-9 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                       activeCollection === colId
                         ? "bg-[var(--violet-cta)] border-[var(--violet-cta)] text-white"
-                        : "bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)]"
+                        : "bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:border-[var(--violet-brand)]"
                     }`}
                   >
-                    {tCol(colId)} ({count})
+                    {renderCollectionIcon(colId)}
+                    <span>
+                      {tCatalog(`collection_${colId}`)} ({count})
+                    </span>
                   </button>
                 );
               })}
+            </div>
+
+            {/* Brand / Model Quick Filter Pills (ChatGPT, Claude, Gemini, Grok, etc.) */}
+            {availableBrands.length > 1 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    tmaHaptic("select");
+                    setActiveBrand("all");
+                    setCurrentPage(1);
+                  }}
+                  className={`min-h-8 px-2.5 rounded-md border text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+                    activeBrand === "all"
+                      ? "bg-[var(--midnight)] dark:bg-[var(--surface-subtle)] border-[var(--violet-brand)] text-white dark:text-[var(--ink)]"
+                      : "bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:border-[var(--violet-brand)]"
+                  }`}
+                >
+                  {t("allBrands")}
+                </button>
+                {availableBrands.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => {
+                      tmaHaptic("select");
+                      setActiveBrand(activeBrand === b.id ? "all" : b.id);
+                      setCurrentPage(1);
+                    }}
+                    className={`min-h-8 px-2.5 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                      activeBrand === b.id
+                        ? "bg-[var(--violet-cta)] border-[var(--violet-cta)] text-white"
+                        : "bg-[var(--surface)] border-[var(--border)] text-[var(--ink)] hover:border-[var(--violet-brand)]"
+                    }`}
+                  >
+                    <BrandMark brandId={b.id} size="xs" />
+                    <span>{b.label}</span>
+                    <span className="opacity-70 tabular-nums">{b.count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Controls Row: In-Stock Toggle, Sort & Reset */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    tmaHaptic("select");
+                    setInStockOnly((v) => !v);
+                    setCurrentPage(1);
+                  }}
+                  className={`min-h-8 px-2.5 rounded-md border text-[11px] font-semibold cursor-pointer ${
+                    inStockOnly
+                      ? "bg-[var(--mint-bg)] border-[#2DD4BF] text-[var(--mint-ink)]"
+                      : "bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)]"
+                  }`}
+                >
+                  {t("inStockOnly")}
+                </button>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      tmaHaptic("tap");
+                      setSearchQuery("");
+                      setActiveCollection("all");
+                      setActiveBrand("all");
+                      setInStockOnly(false);
+                      setSortBy("featured");
+                      setCurrentPage(1);
+                    }}
+                    className="min-h-8 px-2.5 rounded-md border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--violet-brand)] text-[11px] font-semibold text-[var(--ink-muted)] cursor-pointer"
+                  >
+                    {t("resetFilters")}
+                  </button>
+                )}
+              </div>
+
+              <select
+                aria-label="Sort products"
+                value={sortBy}
+                onChange={(e) => {
+                  setSortBy(
+                    e.target.value as "featured" | "price_asc" | "price_desc"
+                  );
+                  setCurrentPage(1);
+                }}
+                className="min-h-8 px-2.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[11px] font-semibold text-[var(--ink)]"
+              >
+                <option value="featured">{t("sortFeatured")}</option>
+                <option value="price_asc">{t("sortPriceAsc")}</option>
+                <option value="price_desc">{t("sortPriceDesc")}</option>
+              </select>
             </div>
 
             {filteredProducts.length === 0 ? (
@@ -1452,87 +2008,177 @@ export function TelegramMiniApp({
                 {t("emptyCatalog")}
               </div>
             ) : (
-              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3">
-                {filteredProducts.map((p) => {
-                  const meta = classifyProduct(p);
-                  const title = cleanProductTitle(
-                    isPt ? p.titlePt : p.titleEn
-                  );
-                  const oos =
-                    p.availableStock !== null && p.availableStock <= 0;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        tmaHaptic("tap");
-                        setSelectedProduct(p);
-                      }}
-                      className="rounded-xl border border-[var(--border)] hover:border-[var(--violet-brand)] bg-[var(--surface)] p-3.5 text-left flex flex-col justify-between gap-3 cursor-pointer transition-colors"
-                    >
-                      <div className="space-y-2.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <BrandMark brandId={meta.brandId} size="sm" />
-                          {p.featured && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[var(--surface-subtle)] text-[10px] font-semibold text-[var(--violet-brand)]">
-                              <Sparkle
-                                size={10}
-                                weight="fill"
-                                aria-hidden="true"
-                              />
-                              <span>Featured</span>
-                            </span>
+              <>
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                  {pagedProducts.map((p) => {
+                    const meta = classifyProduct(p);
+                    const title = cleanProductTitle(
+                      isPt ? p.titlePt : p.titleEn
+                    );
+                    const oos =
+                      p.availableStock !== null && p.availableStock <= 0;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          tmaHaptic("tap");
+                          setSelectedProduct(p);
+                        }}
+                        className="rounded-xl border border-[var(--border)] hover:border-[var(--violet-brand)] bg-[var(--surface)] overflow-hidden p-0 text-left flex flex-col justify-between cursor-pointer transition-colors"
+                      >
+                        <ProductArtwork
+                          compact
+                          imageUrl={p.imageUrl}
+                          brandId={meta.brandId}
+                          brandLabel={meta.brandLabel}
+                          collectionLabel={tCatalog(
+                            `collection_${meta.collection}`
                           )}
-                        </div>
-                        <div className="text-sm font-bold text-[var(--ink)] line-clamp-2 leading-snug">
-                          {title}
-                        </div>
-                      </div>
+                          title={title}
+                          badge={
+                            p.featured ? (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[var(--surface)]/95 border border-[var(--border)] text-[10px] font-semibold text-[var(--violet-brand)]">
+                                <Sparkle
+                                  size={10}
+                                  weight="fill"
+                                  aria-hidden="true"
+                                />
+                                <span>{t("badgeFeatured")}</span>
+                              </span>
+                            ) : undefined
+                          }
+                        />
 
-                      <div className="pt-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
-                        <span className="font-mono-code font-bold text-sm text-[var(--ink)] tabular-nums">
-                          {formatPriceUsdt(p.priceCents)}
-                        </span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                            oos
-                              ? "bg-[var(--danger-bg)] text-[var(--danger)]"
-                              : p.fulfillmentMode === "instant_code"
-                                ? "bg-[var(--mint-bg)] text-[var(--mint-ink)]"
-                                : "bg-[var(--surface-subtle)] text-[var(--ink-muted)]"
-                          }`}
-                        >
-                          {oos
-                            ? t("badgeOos")
-                            : p.fulfillmentMode === "instant_code"
-                              ? t("badgeInstant")
-                              : t("badgeQueue")}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                        <div className="p-3 flex-1 flex flex-col justify-between gap-2.5 w-full">
+                          <div className="space-y-1.5">
+                            <div className="text-sm font-bold text-[var(--ink)] line-clamp-2 leading-snug">
+                              {title}
+                            </div>
+                            {(meta.duration || p.availableStock !== null) && (
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--ink-muted)] font-mono-code tabular-nums">
+                                {meta.duration && <span>{meta.duration}</span>}
+                                {meta.duration && p.availableStock !== null && (
+                                  <span>·</span>
+                                )}
+                                {p.availableStock !== null && (
+                                  <span>
+                                    {p.availableStock > 0
+                                      ? t("stockLeftShort", {
+                                          count: p.availableStock,
+                                        })
+                                      : t("badgeOos")}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="pt-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
+                            <span className="font-mono-code font-bold text-sm text-[var(--ink)] tabular-nums">
+                              {formatPriceUsdt(p.priceCents)}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                oos
+                                  ? "bg-[var(--danger-bg)] text-[var(--danger)]"
+                                  : p.fulfillmentMode === "instant_code"
+                                    ? "bg-[var(--mint-bg)] text-[var(--mint-ink)]"
+                                    : "bg-[var(--surface-subtle)] text-[var(--ink-muted)]"
+                              }`}
+                            >
+                              {oos
+                                ? t("badgeOos")
+                                : p.fulfillmentMode === "instant_code"
+                                  ? t("badgeInstant")
+                                  : t("badgeQueue")}
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Pagination Bar */}
+                {totalPages > 1 && (
+                  <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs">
+                    <span className="text-[var(--ink-muted)] font-mono-code tabular-nums">
+                      {t("showingRange", {
+                        start: (safePage - 1) * TMA_PER_PAGE + 1,
+                        end: Math.min(
+                          safePage * TMA_PER_PAGE,
+                          filteredProducts.length
+                        ),
+                        total: filteredProducts.length,
+                      })}
+                    </span>
+                    <div className="flex flex-wrap items-center justify-center gap-1">
+                      <button
+                        type="button"
+                        disabled={safePage <= 1}
+                        onClick={() => changePage(safePage - 1)}
+                        aria-label={t("prevPage")}
+                        className="min-h-10 px-2.5 inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--ink)] disabled:opacity-40 cursor-pointer"
+                      >
+                        <CaretLeft size={14} weight="bold" aria-hidden="true" />
+                        <span>{t("prevPage")}</span>
+                      </button>
+                      {pageNumbers.map((item, idx) =>
+                        item === "ellipsis" ? (
+                          <span
+                            key={`e-${idx}`}
+                            className="px-1.5 text-[var(--ink-muted)]"
+                          >
+                            ...
+                          </span>
+                        ) : (
+                          <button
+                            key={item}
+                            type="button"
+                            onClick={() => changePage(item)}
+                            className={`min-h-10 min-w-10 px-2 rounded-lg border font-mono-code text-xs font-bold tabular-nums cursor-pointer ${
+                              safePage === item
+                                ? "bg-[var(--violet-cta)] border-[var(--violet-cta)] text-white"
+                                : "bg-[var(--surface)] border-[var(--border)] text-[var(--ink)] hover:border-[var(--violet-brand)]"
+                            }`}
+                          >
+                            {item}
+                          </button>
+                        )
+                      )}
+                      <button
+                        type="button"
+                        disabled={safePage >= totalPages}
+                        onClick={() => changePage(safePage + 1)}
+                        aria-label={t("nextPage")}
+                        className="min-h-10 px-2.5 inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--ink)] disabled:opacity-40 cursor-pointer"
+                      >
+                        <span>{t("nextPage")}</span>
+                        <CaretRight size={14} weight="bold" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </section>
         ) : tab === "wallet" ? (
           /* Wallet Tab */
-          <section className="space-y-4">
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-2">
-              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                {t("walletBalanceTitle")}
+          !user ? (
+            <section className="max-w-xl mx-auto space-y-4">
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                  {t("walletBalanceTitle")}
+                </div>
+                <div className="font-mono-code font-bold text-3xl text-[var(--ink)] tabular-nums">
+                  0.00 USDT
+                </div>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  {t("walletSubtitle")}
+                </p>
               </div>
-              <div className="font-mono-code font-bold text-3xl text-[var(--ink)] tabular-nums">
-                {user
-                  ? formatPriceUsdt(user.walletBalanceCents)
-                  : "0.00 USDT"}
-              </div>
-              <p className="text-xs text-[var(--ink-muted)]">
-                {t("walletSubtitle")}
-              </p>
-            </div>
 
-            {!user ? (
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3 text-xs">
                 <div className="font-bold text-sm text-[var(--ink)]">
                   {t("signInRequiredTitle")}
@@ -1545,200 +2191,242 @@ export function TelegramMiniApp({
                   onClick={() => tmaOpenExternal(`https://t.me/${botHandle}`)}
                   className="min-h-10 px-4 rounded-lg bg-[var(--violet-cta)] text-white font-semibold cursor-pointer"
                 >
-                  Open @{botHandle}
+                  {t("openBotBtn", { bot: `@${botHandle}` })}
                 </button>
               </div>
-            ) : activeTopup ? (
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="font-mono-code text-xs text-[var(--ink-muted)]">
-                      {activeTopup.referenceNumber}
-                    </div>
-                    <div className="font-bold text-base text-[var(--ink)]">
-                      {formatPriceUsdt(activeTopup.amountCents)} Top-Up
-                    </div>
+            </section>
+          ) : (
+            <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              <div className="lg:col-span-7 space-y-4">
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                    {t("walletBalanceTitle")}
                   </div>
-                  <span
-                    className={`px-2 py-0.5 rounded text-xs font-semibold ${
-                      activeTopup.status === "confirmed"
-                        ? "bg-[var(--mint-bg)] text-[var(--mint-ink)]"
-                        : "bg-[var(--warning-bg)] text-[var(--warning-ink)]"
-                    }`}
-                  >
-                    {activeTopup.status}
-                  </span>
+                  <div className="font-mono-code font-bold text-3xl text-[var(--ink)] tabular-nums">
+                    {formatPriceUsdt(user.walletBalanceCents)}
+                  </div>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    {t("walletSubtitle")}
+                  </p>
                 </div>
 
-                {activeTopup.status !== "confirmed" && activeTopup.qrSvg && (
-                  <div className="flex flex-col items-center gap-2">
-                    <div
-                      className="p-3 rounded-xl bg-white border border-[var(--border)] w-44 h-44 [&>svg]:w-full [&>svg]:h-full"
-                      dangerouslySetInnerHTML={{ __html: activeTopup.qrSvg }}
-                    />
-                    <span className="text-[11px] font-mono-code text-[var(--ink-muted)]">
-                      {formatNetworkDisplay(activeTopup.network)}
-                    </span>
+                {activeTopup ? (
+                  <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-mono-code text-xs text-[var(--ink-muted)]">
+                          {activeTopup.referenceNumber}
+                        </div>
+                        <div className="font-bold text-base text-[var(--ink)]">
+                          {t("topupHeading", {
+                            amount: formatPriceUsdt(activeTopup.amountCents),
+                          })}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {activeTopup.status !== "confirmed" && (() => {
+                          const remaining = formatCountdown(
+                            activeTopup.expiresAt,
+                            nowMs
+                          );
+                          return (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--surface-subtle)] border border-[var(--border)] font-mono-code text-[11px] font-semibold text-[var(--ink-muted)] tabular-nums">
+                              <Clock size={11} aria-hidden="true" />
+                              <span>
+                                {remaining
+                                  ? t("invoiceExpiresIn", { time: remaining })
+                                  : t("invoiceExpired")}
+                              </span>
+                            </span>
+                          );
+                        })()}
+                        <span
+                          className={`px-2 py-0.5 rounded text-xs font-semibold ${
+                            activeTopup.status === "confirmed"
+                              ? "bg-[var(--mint-bg)] text-[var(--mint-ink)]"
+                              : "bg-[var(--warning-bg)] text-[var(--warning-ink)]"
+                          }`}
+                        >
+                          {activeTopup.status}
+                        </span>
+                      </div>
+                    </div>
+
+                    {activeTopup.status !== "confirmed" && activeTopup.qrSvg && (
+                      <div className="flex flex-col items-center gap-2">
+                        <div
+                          className="p-3 rounded-xl bg-white border border-[var(--border)] w-44 h-44 [&>svg]:w-full [&>svg]:h-full"
+                          dangerouslySetInnerHTML={{ __html: activeTopup.qrSvg }}
+                        />
+                        <span className="text-[11px] font-mono-code text-[var(--ink-muted)]">
+                          {formatNetworkDisplay(activeTopup.network)}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono-code font-bold text-[var(--ink)]">
+                          {activeTopup.payAmount} {activeTopup.currency}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText("tuAddr", activeTopup.payAddress)
+                          }
+                          className="text-[var(--violet-brand)] font-semibold cursor-pointer"
+                        >
+                          {copiedKey === "tuAddr" ? t("copied") : t("copy")}
+                        </button>
+                      </div>
+                      <div className="font-mono-code text-[11px] break-all text-[var(--ink-muted)]">
+                        {activeTopup.payAddress}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {isSandbox && activeTopup.status !== "confirmed" && (
+                        <button
+                          type="button"
+                          disabled={topupBusy}
+                          onClick={() =>
+                            void handleSandboxSimulateTopup(activeTopup.id)
+                          }
+                          className="flex-1 min-h-10 px-4 rounded-lg bg-[var(--violet-cta)] text-white text-xs font-semibold cursor-pointer"
+                        >
+                          {t("sandboxSimulatePaid")}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveTopup(null)}
+                        className="min-h-10 px-4 rounded-lg border border-[var(--border)] text-xs font-semibold text-[var(--ink)] cursor-pointer"
+                      >
+                        {t("newTopupBtn")}
+                      </button>
+                    </div>
                   </div>
+                ) : (
+                  <form
+                    onSubmit={handleCreateTopup}
+                    className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4"
+                  >
+                    <div className="text-sm font-bold text-[var(--ink)]">
+                      {t("topupTitle")}
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {["5", "10", "25", "50", "100"].map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          onClick={() => setTopupAmountUsd(amt)}
+                          className={`min-h-9 px-3 rounded-lg border font-mono-code text-xs font-bold cursor-pointer ${
+                            topupAmountUsd === amt
+                              ? "border-[var(--violet-brand)] bg-[var(--violet-cta)] text-white"
+                              : "border-[var(--border)] bg-[var(--bg)] text-[var(--ink)]"
+                          }`}
+                        >
+                          ${amt}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="space-y-1 text-xs">
+                      <label className="block font-semibold text-[var(--ink)]">
+                        {t("customAmountLabel")}
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10000}
+                        step="0.01"
+                        value={topupAmountUsd}
+                        onChange={(e) => setTopupAmountUsd(e.target.value)}
+                        className="w-full min-h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-mono-code text-sm text-[var(--ink)]"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      {initialPaymentMethods.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setTopupMethodId(m.id)}
+                          className={`min-h-10 px-2.5 rounded-lg border flex items-center gap-2 text-xs font-semibold cursor-pointer ${
+                            topupMethodId === m.id
+                              ? "border-[var(--violet-brand)] bg-[var(--surface-subtle)] text-[var(--ink)]"
+                              : "border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)]"
+                          }`}
+                        >
+                          <NetworkIcon network={m.network} />
+                          <span className="truncate font-mono-code">
+                            {formatMethodBadge(m.token, m.network)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {topupError && (
+                      <div className="text-xs font-semibold text-[var(--danger)]">
+                        {topupError}
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={topupBusy || initialPaymentMethods.length === 0}
+                      className="w-full min-h-11 rounded-lg bg-[var(--violet-cta)] hover:bg-[var(--violet-cta-hover)] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {topupBusy ? t("generatingInvoice") : t("createTopupBtn")}
+                    </button>
+                  </form>
                 )}
-
-                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono-code font-bold text-[var(--ink)]">
-                      {activeTopup.payAmount} {activeTopup.currency}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        copyText("tuAddr", activeTopup.payAddress)
-                      }
-                      className="text-[var(--violet-brand)] font-semibold cursor-pointer"
-                    >
-                      {copiedKey === "tuAddr" ? t("copied") : t("copy")}
-                    </button>
-                  </div>
-                  <div className="font-mono-code text-[11px] break-all text-[var(--ink-muted)]">
-                    {activeTopup.payAddress}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  {isSandbox && activeTopup.status !== "confirmed" && (
-                    <button
-                      type="button"
-                      disabled={topupBusy}
-                      onClick={() =>
-                        void handleSandboxSimulateTopup(activeTopup.id)
-                      }
-                      className="flex-1 min-h-10 px-4 rounded-lg bg-[var(--violet-cta)] text-white text-xs font-semibold cursor-pointer"
-                    >
-                      {t("sandboxSimulatePaid")}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setActiveTopup(null)}
-                    className="min-h-10 px-4 rounded-lg border border-[var(--border)] text-xs font-semibold text-[var(--ink)] cursor-pointer"
-                  >
-                    {t("newTopupBtn")}
-                  </button>
-                </div>
               </div>
-            ) : (
-              <form
-                onSubmit={handleCreateTopup}
-                className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-4"
-              >
-                <div className="text-sm font-bold text-[var(--ink)]">
-                  {t("topupTitle")}
-                </div>
 
-                <div className="flex flex-wrap gap-2">
-                  {["5", "10", "25", "50", "100"].map((amt) => (
-                    <button
-                      key={amt}
-                      type="button"
-                      onClick={() => setTopupAmountUsd(amt)}
-                      className={`min-h-9 px-3 rounded-lg border font-mono-code text-xs font-bold cursor-pointer ${
-                        topupAmountUsd === amt
-                          ? "border-[var(--violet-brand)] bg-[var(--violet-cta)] text-white"
-                          : "border-[var(--border)] bg-[var(--bg)] text-[var(--ink)]"
-                      }`}
-                    >
-                      ${amt}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="space-y-1 text-xs">
-                  <label className="block font-semibold text-[var(--ink)]">
-                    {t("customAmountLabel")}
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10000}
-                    step="0.01"
-                    value={topupAmountUsd}
-                    onChange={(e) => setTopupAmountUsd(e.target.value)}
-                    className="w-full min-h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-mono-code text-sm text-[var(--ink)]"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  {initialPaymentMethods.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setTopupMethodId(m.id)}
-                      className={`min-h-10 px-2.5 rounded-lg border flex items-center gap-2 text-xs font-semibold cursor-pointer ${
-                        topupMethodId === m.id
-                          ? "border-[var(--violet-brand)] bg-[var(--surface-subtle)] text-[var(--ink)]"
-                          : "border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)]"
-                      }`}
-                    >
-                      <NetworkIcon network={m.network} />
-                      <span className="truncate font-mono-code">
-                        {formatMethodBadge(m.token, m.network)}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
-                {topupError && (
-                  <div className="text-xs font-semibold text-[var(--danger)]">
-                    {topupError}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={topupBusy || initialPaymentMethods.length === 0}
-                  className="w-full min-h-11 rounded-lg bg-[var(--violet-cta)] hover:bg-[var(--violet-cta-hover)] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  {topupBusy ? t("generatingInvoice") : t("createTopupBtn")}
-                </button>
-              </form>
-            )}
-
-            {walletTxs.length > 0 && (
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2.5">
+              <div className="lg:col-span-5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-2.5">
                 <div className="text-xs font-bold uppercase tracking-wider text-[var(--ink-muted)]">
                   {t("recentActivityTitle")}
                 </div>
-                <div className="divide-y divide-[var(--border)] text-xs">
-                  {walletTxs.slice(0, 10).map((tx) => (
-                    <div
-                      key={tx.id}
-                      className="py-2 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-[var(--ink)]">
-                          {tWallet(`types.${tx.type}`)}
-                        </div>
-                        <div className="text-[11px] text-[var(--ink-muted)] truncate">
-                          {tx.note || new Date(tx.createdAt).toLocaleString()}
-                        </div>
-                      </div>
+                {walletTxs.length === 0 ? (
+                  <p className="text-xs text-[var(--ink-muted)] py-2">
+                    {t("walletNoActivity")}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[var(--border)] text-xs">
+                    {walletTxs.slice(0, 10).map((tx) => (
                       <div
-                        className={`font-mono-code font-bold tabular-nums shrink-0 ${
-                          tx.amountCents >= 0
-                            ? "text-[var(--mint-ink)]"
-                            : "text-[var(--ink)]"
-                        }`}
+                        key={tx.id}
+                        className="py-2 flex items-center justify-between gap-2"
                       >
-                        {tx.amountCents >= 0 ? "+" : "-"}
-                        {formatPriceUsdt(Math.abs(tx.amountCents))}
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[var(--ink)]">
+                            {tWallet(`types.${tx.type}`)}
+                          </div>
+                          <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                            {tx.note || new Date(tx.createdAt).toLocaleString()}
+                          </div>
+                        </div>
+                        <div
+                          className={`font-mono-code font-bold tabular-nums shrink-0 ${
+                            tx.amountCents >= 0
+                              ? "text-[var(--mint-ink)]"
+                              : "text-[var(--ink)]"
+                          }`}
+                        >
+                          {tx.amountCents >= 0 ? "+" : "-"}
+                          {formatPriceUsdt(Math.abs(tx.amountCents))}
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
-          </section>
+            </section>
+          )
         ) : (
           /* Orders Tab */
-          <section className="space-y-3">
+          <section className="max-w-3xl mx-auto space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h1 className="text-base font-bold text-[var(--ink)]">
                 {t("ordersTitle")}
@@ -1799,7 +2487,7 @@ export function TelegramMiniApp({
 
                     <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
                       <span>
-                        Qty {ord.quantity} ·{" "}
+                        {t("orderQtyShort", { qty: ord.quantity })} ·{" "}
                         <strong className="font-mono-code text-[var(--ink)] tabular-nums">
                           {formatPriceUsdt(ord.totalPriceCents)}
                         </strong>
@@ -1857,6 +2545,7 @@ export function TelegramMiniApp({
                               customerEmail: user.email,
                               qrSvg: null,
                             });
+                            void refreshActiveInvoice(ord.id, user.email);
                           }}
                           className="min-h-8 px-3 inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] font-semibold text-[var(--ink)] cursor-pointer"
                         >
@@ -1875,9 +2564,13 @@ export function TelegramMiniApp({
       {/* Fixed Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mini App navigation"
-        className="fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border)] bg-[var(--surface)] pb-[env(safe-area-inset-bottom)]"
+        style={{
+          paddingBottom:
+            "calc(var(--tg-safe-area-inset-bottom, 0px) + env(safe-area-inset-bottom, 0px))",
+        }}
+        className="fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border)] bg-[var(--surface)]/95 backdrop-blur-md"
       >
-        <div className="max-w-2xl mx-auto grid grid-cols-3 h-14">
+        <div className="w-full max-w-5xl mx-auto grid grid-cols-3 h-14">
           <button
             type="button"
             onClick={() => {
@@ -1885,10 +2578,10 @@ export function TelegramMiniApp({
               setActiveInvoice(null);
               setTab("shop");
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold border-t-2 cursor-pointer ${
               tab === "shop"
-                ? "text-[var(--violet-brand)]"
-                : "text-[var(--ink-muted)]"
+                ? "border-[var(--violet-brand)] text-[var(--violet-brand)]"
+                : "border-transparent text-[var(--ink-muted)]"
             }`}
           >
             <ShoppingBag
@@ -1908,10 +2601,10 @@ export function TelegramMiniApp({
               setTab("wallet");
               if (user) void refreshWallet();
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold border-t-2 cursor-pointer ${
               tab === "wallet"
-                ? "text-[var(--violet-brand)]"
-                : "text-[var(--ink-muted)]"
+                ? "border-[var(--violet-brand)] text-[var(--violet-brand)]"
+                : "border-transparent text-[var(--ink-muted)]"
             }`}
           >
             <Wallet
@@ -1931,17 +2624,24 @@ export function TelegramMiniApp({
               setTab("orders");
               if (user) void refreshOrders(true);
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold border-t-2 cursor-pointer ${
               tab === "orders"
-                ? "text-[var(--violet-brand)]"
-                : "text-[var(--ink-muted)]"
+                ? "border-[var(--violet-brand)] text-[var(--violet-brand)]"
+                : "border-transparent text-[var(--ink-muted)]"
             }`}
           >
-            <Package
-              size={20}
-              weight={tab === "orders" ? "duotone" : "regular"}
-              aria-hidden="true"
-            />
+            <span className="relative">
+              <Package
+                size={20}
+                weight={tab === "orders" ? "duotone" : "regular"}
+                aria-hidden="true"
+              />
+              {pendingOrdersCount > 0 && (
+                <span className="absolute -top-1 -right-2 min-w-4 h-4 px-1 rounded-full bg-[var(--violet-cta)] text-white font-mono-code text-[9px] font-bold flex items-center justify-center tabular-nums">
+                  {pendingOrdersCount > 9 ? "9+" : pendingOrdersCount}
+                </span>
+              )}
+            </span>
             <span>{t("navOrders")}</span>
           </button>
         </div>

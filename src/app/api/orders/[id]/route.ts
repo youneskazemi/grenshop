@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
+import QRCode from "qrcode";
 import { db } from "@/db";
 import { orders, products } from "@/db/schema";
 import { getServerSession } from "@/lib/auth";
@@ -69,12 +70,24 @@ export async function GET(
 
     const canRevealPayload = isAdmin || isOwner || isEmailMatch;
 
+    const qrSvg =
+      currentOrder.paymentStatus === "pending" &&
+      currentOrder.paymentProvider !== "wallet" &&
+      currentOrder.payAddress
+        ? await QRCode.toString(currentOrder.payAddress, {
+            type: "svg",
+            margin: 1,
+            color: { dark: "#111827", light: "#FFFFFF" },
+          })
+        : null;
+
     return NextResponse.json({
       order: {
         ...currentOrder,
         deliveredPayload: canRevealPayload ? currentOrder.deliveredPayload : null,
       },
       product: row.product,
+      qrSvg,
       authorizedForPayload: canRevealPayload,
     });
   } catch (error) {

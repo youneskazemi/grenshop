@@ -18,8 +18,14 @@ export interface TelegramWebAppNative {
   colorScheme?: "light" | "dark";
   themeParams?: Record<string, string>;
   isExpanded?: boolean;
+  isFullscreen?: boolean;
+  safeAreaInset?: { top?: number; bottom?: number; left?: number; right?: number };
+  contentSafeAreaInset?: { top?: number; bottom?: number; left?: number; right?: number };
   ready: () => void;
   expand: () => void;
+  requestFullscreen?: () => void;
+  exitFullscreen?: () => void;
+  disableVerticalSwipes?: () => void;
   close: () => void;
   setHeaderColor?: (color: string) => void;
   setBackgroundColor?: (color: string) => void;
@@ -69,8 +75,12 @@ export function tmaReadyAndExpand(): void {
   try {
     tg.ready();
     tg.expand();
+    tg.disableVerticalSwipes?.();
+    if (!tg.isFullscreen) {
+      tg.requestFullscreen?.();
+    }
   } catch {
-    // Ignore errors in non-Telegram environments
+    // Ignore errors in non-Telegram or older WebApp environments
   }
 }
 

@@ -64,6 +64,7 @@ import {
   type BotLocale,
   COLLECTION_ICONS,
   getBotDict,
+  SUPPORTED_BOT_LOCALES,
 } from "@/lib/telegram/i18n";
 import {
   getTelegramBotConfig,
@@ -1726,19 +1727,29 @@ async function handleTextMessage(
     return renderOrdersList({ chatId, userId: dbUser.id, locale, opts });
   }
 
-  if (text === "/lang" || text === "🌐 EN / PT-BR") {
+  if (
+    text === "/lang" ||
+    text === "🌐 Language" ||
+    text === "🌐 Idioma" ||
+    text === "🌐 EN / PT-BR"
+  ) {
+    const langRows: InlineKeyboardButton[][] = [];
+    for (let i = 0; i < SUPPORTED_BOT_LOCALES.length; i += 2) {
+      langRows.push(
+        SUPPORTED_BOT_LOCALES.slice(i, i + 2).map((item) => ({
+          text: item.code === locale ? `✅ ${item.label}` : item.label,
+          callback_data: `lg:${item.code}`,
+        }))
+      );
+    }
+    langRows.push([{ text: d.btnBackHome, callback_data: "m:home" }]);
+
     return tgSendMessage(
       chatId,
       d.langPrompt,
       {
         reply_markup: {
-          inline_keyboard: [
-            [
-              { text: "🇺🇸 English", callback_data: "lg:en" },
-              { text: "🇧🇷 Português (BR)", callback_data: "lg:pt-BR" },
-            ],
-            [{ text: d.btnBackHome, callback_data: "m:home" }],
-          ],
+          inline_keyboard: langRows,
         },
       },
       opts
