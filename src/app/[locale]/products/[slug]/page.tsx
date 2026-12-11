@@ -422,6 +422,10 @@ export default async function ProductDetailPage({
             fulfillmentMode={product.fulfillmentMode}
             availableStock={product.availableStock}
             walletBalanceCents={walletBalanceCents}
+            supplierProvider={product.supplierProvider}
+            supplierProductId={product.supplierProductId}
+            supplierProductType={product.supplierProductType}
+            purchaseRequirements={product.purchaseRequirements}
             defaultEmail={
               session?.user?.email &&
               !session.user.email.endsWith("@telegram.grenshop.local")

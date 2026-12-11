@@ -9,7 +9,14 @@ import {
   type FulfillmentStatus,
   type PaymentStatus,
 } from "@/db/schema";
+import { fulfillCanbosoOrder } from "@/lib/fulfillment/canboso";
 import type { WebhookEvent } from "@/lib/payments/types";
+import {
+  escapeTelegramHtml,
+  getPublicAppUrl,
+  notifyAdminsTelegram,
+  notifyUserTelegramByUserId,
+} from "@/lib/telegram/notify";
 
 const SETTLED_PAYMENT_STATUSES = new Set<PaymentStatus>([
   "confirmed",
@@ -28,17 +35,19 @@ export interface ProcessWebhookResult {
 export async function processPaymentWebhookEvent(
   event: WebhookEvent
 ): Promise<ProcessWebhookResult> {
-  return db.transaction(async (tx) => {
+  const txResult = await db.transaction(async (tx) => {
     const orderRowResult = event.orderId
       ? await tx.execute<{
           id: string;
+          order_number: string;
+          user_id: string | null;
           product_id: string;
           quantity: number;
           payment_status: PaymentStatus;
           fulfillment_status: FulfillmentStatus;
           paid_at: Date | null;
         }>(
-          sql`SELECT id, product_id, quantity, payment_status, fulfillment_status, paid_at
+          sql`SELECT id, order_number, user_id, product_id, quantity, payment_status, fulfillment_status, paid_at
               FROM orders
               WHERE id = ${event.orderId}
               FOR UPDATE`
@@ -46,13 +55,15 @@ export async function processPaymentWebhookEvent(
       : event.providerPaymentId
         ? await tx.execute<{
             id: string;
+            order_number: string;
+            user_id: string | null;
             product_id: string;
             quantity: number;
             payment_status: PaymentStatus;
             fulfillment_status: FulfillmentStatus;
             paid_at: Date | null;
           }>(
-            sql`SELECT id, product_id, quantity, payment_status, fulfillment_status, paid_at
+            sql`SELECT id, order_number, user_id, product_id, quantity, payment_status, fulfillment_status, paid_at
                 FROM orders
                 WHERE provider_payment_id = ${event.providerPaymentId}
                 FOR UPDATE`
@@ -61,7 +72,7 @@ export async function processPaymentWebhookEvent(
 
     const lockedOrder = orderRowResult?.rows[0];
     if (!lockedOrder) {
-      return { found: false, alreadyFulfilled: false };
+      return { found: false, alreadyFulfilled: false, shouldDispatchCanboso: false };
     }
 
     await tx.insert(paymentEvents).values({
@@ -95,6 +106,7 @@ export async function processPaymentWebhookEvent(
         paymentStatus: nextPaymentStatus,
         fulfillmentStatus: lockedOrder.fulfillment_status,
         claimedCodesCount: 0,
+        shouldDispatchCanboso: false,
       };
     }
 
@@ -103,6 +115,10 @@ export async function processPaymentWebhookEvent(
     let deliveredPayload: string | undefined;
     let fulfilledAt: Date | undefined;
     let claimedCodesCount = 0;
+    let shouldDispatchCanboso = false;
+    let productTitleEn: string | undefined;
+    let nextSupplierOrderStatus: string | undefined;
+    let nextSupplierProvider: string | undefined;
     const now = new Date();
     const paidAt =
       lockedOrder.paid_at ??
@@ -118,7 +134,14 @@ export async function processPaymentWebhookEvent(
         .where(eq(products.id, lockedOrder.product_id))
         .limit(1);
 
-      if (product?.fulfillmentMode === "instant_code") {
+      productTitleEn = product?.titleEn;
+
+      if (product?.supplierProvider === "canboso") {
+        nextFulfillmentStatus = "manual_pending";
+        nextSupplierProvider = "canboso";
+        nextSupplierOrderStatus = "queued";
+        shouldDispatchCanboso = true;
+      } else if (product?.fulfillmentMode === "instant_code") {
         const availableRows = await tx.execute<{
           id: string;
           code_value: string;
@@ -166,6 +189,12 @@ export async function processPaymentWebhookEvent(
         paidAt,
         ...(deliveredPayload !== undefined ? { deliveredPayload } : {}),
         ...(fulfilledAt !== undefined ? { fulfilledAt } : {}),
+        ...(nextSupplierProvider !== undefined
+          ? { supplierProvider: nextSupplierProvider }
+          : {}),
+        ...(nextSupplierOrderStatus !== undefined
+          ? { supplierOrderStatus: nextSupplierOrderStatus }
+          : {}),
         updatedAt: now,
       })
       .where(eq(orders.id, lockedOrder.id));
@@ -174,11 +203,95 @@ export async function processPaymentWebhookEvent(
       found: true,
       alreadyFulfilled: false,
       orderId: lockedOrder.id,
+      orderNumber: lockedOrder.order_number,
+      userId: lockedOrder.user_id,
+      quantity: lockedOrder.quantity,
+      productTitleEn,
+      previousPaymentStatus: lockedOrder.payment_status,
+      previousFulfillmentStatus: lockedOrder.fulfillment_status,
       paymentStatus: nextPaymentStatus,
       fulfillmentStatus: nextFulfillmentStatus,
       claimedCodesCount,
+      shouldDispatchCanboso,
     };
   });
+
+  if (
+    txResult.found &&
+    txResult.paymentStatus === "underpaid" &&
+    txResult.previousPaymentStatus !== "underpaid"
+  ) {
+    const adminUrl = `${getPublicAppUrl()}/en/admin`;
+    void notifyAdminsTelegram(
+      [
+        `⚠️ <b>Underpaid Order Received</b>`,
+        `Order: <code>${escapeTelegramHtml(txResult.orderNumber ?? txResult.orderId ?? "")}</code>`,
+        `<a href="${escapeTelegramHtml(adminUrl)}">Review in Admin</a>`,
+      ].join("\n")
+    ).catch(() => {});
+  }
+
+  if (txResult.shouldDispatchCanboso && txResult.orderId) {
+    const canbosoRes = await fulfillCanbosoOrder(txResult.orderId);
+    return {
+      found: txResult.found,
+      alreadyFulfilled: txResult.alreadyFulfilled,
+      orderId: txResult.orderId,
+      paymentStatus: txResult.paymentStatus,
+      fulfillmentStatus: canbosoRes.status,
+      claimedCodesCount: txResult.claimedCodesCount,
+    };
+  }
+
+  if (
+    txResult.found &&
+    !txResult.alreadyFulfilled &&
+    txResult.fulfillmentStatus === "fulfilled" &&
+    txResult.userId &&
+    txResult.orderId
+  ) {
+    const checkoutUrl = `${getPublicAppUrl()}/en/checkout/${txResult.orderId}`;
+    void notifyUserTelegramByUserId(
+      txResult.userId,
+      [
+        `✅ <b>Order ${escapeTelegramHtml(txResult.orderNumber ?? "")} Delivered</b>`,
+        txResult.productTitleEn
+          ? `Item: ${escapeTelegramHtml(txResult.productTitleEn)} (x${txResult.quantity ?? 1})`
+          : null,
+        `<a href="${escapeTelegramHtml(checkoutUrl)}">Open your code vault</a>`,
+      ]
+        .filter(Boolean)
+        .join("\n")
+    ).catch(() => {});
+  } else if (
+    txResult.found &&
+    !txResult.alreadyFulfilled &&
+    txResult.previousFulfillmentStatus === "unfulfilled" &&
+    txResult.fulfillmentStatus === "manual_pending"
+  ) {
+    const adminUrl = `${getPublicAppUrl()}/en/admin`;
+    void notifyAdminsTelegram(
+      [
+        `📦 <b>New Paid Manual Order</b>`,
+        `Order: <code>${escapeTelegramHtml(txResult.orderNumber ?? "")}</code>`,
+        txResult.productTitleEn
+          ? `Item: ${escapeTelegramHtml(txResult.productTitleEn)} (x${txResult.quantity ?? 1})`
+          : null,
+        `<a href="${escapeTelegramHtml(adminUrl)}">Open Fulfillment Queue</a>`,
+      ]
+        .filter(Boolean)
+        .join("\n")
+    ).catch(() => {});
+  }
+
+  return {
+    found: txResult.found,
+    alreadyFulfilled: txResult.alreadyFulfilled,
+    orderId: txResult.orderId,
+    paymentStatus: txResult.paymentStatus,
+    fulfillmentStatus: txResult.fulfillmentStatus,
+    claimedCodesCount: txResult.claimedCodesCount,
+  };
 }
 
 export async function manualFulfillOrder(
@@ -191,13 +304,15 @@ export async function manualFulfillOrder(
     return { ok: false, reason: "Delivery payload cannot be empty" };
   }
 
-  return db.transaction(async (tx) => {
+  const txRes = await db.transaction(async (tx) => {
     const locked = await tx.execute<{
       id: string;
+      order_number: string;
+      user_id: string | null;
       payment_status: PaymentStatus;
       fulfillment_status: FulfillmentStatus;
     }>(
-      sql`SELECT id, payment_status, fulfillment_status
+      sql`SELECT id, order_number, user_id, payment_status, fulfillment_status
           FROM orders
           WHERE id = ${orderId}
           FOR UPDATE`
@@ -205,10 +320,13 @@ export async function manualFulfillOrder(
 
     const order = locked.rows[0];
     if (!order) {
-      return { ok: false, reason: "Order not found" };
+      return { ok: false as const, reason: "Order not found" };
     }
     if (!SETTLED_PAYMENT_STATUSES.has(order.payment_status)) {
-      return { ok: false, reason: "Order payment is not confirmed yet" };
+      return {
+        ok: false as const,
+        reason: "Order payment is not confirmed yet",
+      };
     }
 
     const now = new Date();
@@ -231,6 +349,23 @@ export async function manualFulfillOrder(
       payload: { adminUserId, fulfilledAt: now.toISOString() },
     });
 
-    return { ok: true };
+    return {
+      ok: true as const,
+      orderNumber: order.order_number,
+      userId: order.user_id,
+    };
   });
+
+  if (txRes.ok && txRes.userId) {
+    const checkoutUrl = `${getPublicAppUrl()}/en/checkout/${orderId}`;
+    void notifyUserTelegramByUserId(
+      txRes.userId,
+      [
+        `✅ <b>Order ${escapeTelegramHtml(txRes.orderNumber)} Delivered</b>`,
+        `<a href="${escapeTelegramHtml(checkoutUrl)}">View your delivered item</a>`,
+      ].join("\n")
+    ).catch(() => {});
+  }
+
+  return txRes.ok ? { ok: true } : { ok: false, reason: txRes.reason };
 }

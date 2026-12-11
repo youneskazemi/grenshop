@@ -54,6 +54,7 @@ export const SinglePatchCatalogSchema = z.object({
   productId: z.string().min(1),
   active: z.boolean().optional(),
   priceCents: z.number().int().positive().max(10_000_000).optional(),
+  priceLocked: z.boolean().optional(),
   featured: z.boolean().optional(),
   category: ProductCategoryEnum.optional(),
   fulfillmentMode: FulfillmentModeEnum.optional(),
@@ -67,6 +68,7 @@ export const BulkPatchCatalogSchema = z.object({
   category: ProductCategoryEnum.optional(),
   fulfillmentMode: FulfillmentModeEnum.optional(),
   priceAction: PriceActionSchema.optional(),
+  priceLocked: z.boolean().optional(),
   imageUrl: SafeImageUrlSchema.optional(),
 });
 
@@ -88,7 +90,14 @@ export async function applyBulkCatalogUpdate(
     updates.imageUrl = input.imageUrl;
   }
 
+  if (input.priceLocked !== undefined) {
+    updates.priceLocked = input.priceLocked;
+  }
+
   if (input.priceAction) {
+    if (input.priceLocked === undefined) {
+      updates.priceLocked = true;
+    }
     if (input.priceAction.mode === "set_cents") {
       updates.priceCents = input.priceAction.valueCents;
     } else if (input.priceAction.mode === "adjust_percent") {

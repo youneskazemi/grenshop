@@ -1,15 +1,23 @@
 import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
-import { and, eq, like, notInArray } from "drizzle-orm";
+import { and, eq, like, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
   products,
+  type CanbosoProductType,
   type FulfillmentMode,
   type ProductCategory,
+  type SupplierPurchaseRequirements,
 } from "@/db/schema";
 import { isSafeImageUrl } from "@/lib/admin-catalog";
+import {
+  CanbosoProductSchema,
+  computeRetailPriceCents,
+  DEFAULT_MARKUP_PERCENT,
+  DEFAULT_MIN_PROFIT_CENTS,
+} from "@/lib/suppliers/canboso";
 
 export const CatalogImportItemSchema = z
   .object({
@@ -51,19 +59,18 @@ export const CatalogImportItemSchema = z
 const CANBOSO_SLUG_PREFIX = "canboso-";
 const CanbosoFeedSchema = z.object({
   success: z.literal(true),
-  walletCurrency: z.string(),
-  products: z.array(z.object({
-    productId: z.string().regex(/^[a-f0-9]{24}$|^slot_chatgpt_business$/i),
-    name: z.string(),
-    productType: z.enum(["account", "slot", "upgrade_account"]),
-    description: z.string().nullish(),
-    price: z.object({ amount: z.number(), currency: z.literal("USD") }),
-    availability: z.object({
-      available: z.number().int(),
-      sold: z.number().int().min(0).optional(),
-    }),
-    purchaseRequirements: z.record(z.unknown()),
-  })).min(1).max(500),
+  walletCurrency: z.literal("USD"),
+  products: z
+    .array(
+      CanbosoProductSchema.extend({
+        price: z.object({
+          amount: z.number().nonnegative(),
+          currency: z.literal("USD"),
+        }),
+      })
+    )
+    .min(1)
+    .max(500),
 });
 
 export interface NormalizedCatalogItem {
@@ -86,6 +93,11 @@ export interface NormalizedCatalogItem {
   imageUrl?: string;
   supplierSold?: number;
   externalStock: number | null;
+  supplierProvider?: string;
+  supplierProductId?: string;
+  supplierProductType?: CanbosoProductType;
+  supplierPriceCents?: number;
+  purchaseRequirements?: SupplierPurchaseRequirements | null;
 }
 
 export const VALID_HEADER_NAME = /^[a-zA-Z0-9-]+$/;
@@ -145,28 +157,78 @@ function slugify(value: string): string {
   return base || `item-${crypto.randomBytes(3).toString("hex")}`;
 }
 
-export function parseCatalogFeed(input: unknown): NormalizedCatalogItem[] {
-  let rawList: unknown;
-  let source: NormalizedCatalogItem["source"];
+export function parseCatalogFeed(
+  input: unknown,
+  options?: { markupPercent?: number; minProfitCents?: number }
+): NormalizedCatalogItem[] {
+  const markupPercent = options?.markupPercent ?? DEFAULT_MARKUP_PERCENT;
+  const minProfitCents = options?.minProfitCents ?? DEFAULT_MIN_PROFIT_CENTS;
+
   if (input !== null && typeof input === "object" && "walletCurrency" in input) {
     const feed = CanbosoFeedSchema.parse(input);
-    source = "canboso";
-    const eligibleProducts = feed.products
-      .filter((item) => item.productType === "account" && Object.keys(item.purchaseRequirements).length === 0)
-      .map((item) => ({
-        slug: `${CANBOSO_SLUG_PREFIX}${item.productId}`,
+    const seenSlugs = new Set<string>();
+    return feed.products.map((item) => {
+      const slug = `${CANBOSO_SLUG_PREFIX}${item.productId.toLowerCase()}`;
+      if (seenSlugs.has(slug)) {
+        throw new Error(`Duplicate Canboso product ID: ${slug}`);
+      }
+      seenSlugs.add(slug);
+
+      const titleEn = item.name.trim().slice(0, 160) || item.productId;
+      const summaryEn = titleEn;
+      const descriptionEn = item.description?.trim().slice(0, 4000) || summaryEn;
+      const supplierPriceCents = Math.max(1, Math.round(item.price.amount * 100));
+      const priceCents = computeRetailPriceCents(
+        supplierPriceCents,
+        markupPercent,
+        minProfitCents
+      );
+      const isInstant =
+        item.productType === "account" ||
+        item.productId === "slot_chatgpt_business";
+      const fulfillmentMode: FulfillmentMode = isInstant
+        ? "instant_code"
+        : "manual_queue";
+
+      const deliveryEstimateEn = isInstant
+        ? "Instant automated delivery after payment"
+        : "Supplier dispatch within 5 min - 24h";
+      const deliveryEstimatePt = isInstant
+        ? "Entrega automatica imediata apos o pagamento"
+        : "Processamento pelo fornecedor em 5 min - 24h";
+
+      return {
+        source: "canboso",
+        slug,
         category: "software_licenses",
-        titleEn: item.name,
-        descriptionEn: item.description?.trim().slice(0, 4000) || undefined,
-        priceUsd: item.price.amount,
-        stock: item.availability.available,
-        supplierSold: item.availability.sold,
-      }));
-    if (eligibleProducts.length === 0) {
-      throw new Error("Canboso feed has no products compatible with the current checkout");
-    }
-    rawList = eligibleProducts;
-  } else if (Array.isArray(input)) {
+        titleEn,
+        titlePt: titleEn,
+        summaryEn,
+        summaryPt: summaryEn,
+        descriptionEn,
+        descriptionPt: descriptionEn,
+        region: "Global",
+        denomination: "Standard",
+        priceCents,
+        fulfillmentMode,
+        deliveryEstimateEn,
+        deliveryEstimatePt,
+        featured: false,
+        ...(item.availability.sold !== undefined
+          ? { supplierSold: item.availability.sold }
+          : {}),
+        externalStock: item.availability.available,
+        supplierProvider: "canboso",
+        supplierProductId: item.productId,
+        supplierProductType: item.productType,
+        supplierPriceCents,
+        purchaseRequirements: item.purchaseRequirements,
+      };
+    });
+  }
+
+  let rawList: unknown;
+  if (Array.isArray(input)) {
     rawList = input;
   } else if (
     input !== null &&
@@ -185,9 +247,6 @@ export function parseCatalogFeed(input: unknown): NormalizedCatalogItem[] {
 
   return parsedArray.map((item) => {
     const baseSlug = slugify(item.slug ?? item.titleEn);
-    if (source === "canboso" && seenSlugs.has(baseSlug)) {
-      throw new Error(`Duplicate Canboso product ID: ${baseSlug}`);
-    }
     let slug = baseSlug;
     let suffix = 2;
     while (seenSlugs.has(slug)) {
@@ -216,7 +275,6 @@ export function parseCatalogFeed(input: unknown): NormalizedCatalogItem[] {
         : "Envio manual em ate 2 horas";
 
     return {
-      ...(source && { source }),
       slug,
       category: item.category,
       titleEn: item.titleEn,
@@ -329,6 +387,7 @@ export async function upsertImportedProducts(
   const syncedAt = new Date();
   return db.transaction(async (tx) => {
     for (const item of items) {
+      const isCanboso = item.source === "canboso";
       await tx
         .insert(products)
         .values({
@@ -347,40 +406,71 @@ export async function upsertImportedProducts(
           fulfillmentMode: item.fulfillmentMode,
           deliveryEstimateEn: item.deliveryEstimateEn,
           deliveryEstimatePt: item.deliveryEstimatePt,
-          active: item.source !== "canboso",
+          active: !isCanboso,
           featured: item.featured,
           imageUrl: item.imageUrl ?? null,
           supplierSold: item.supplierSold ?? null,
           externalStock: item.externalStock,
-          stockSyncedAt: item.externalStock !== null ? syncedAt : null,
+          stockSyncedAt: item.externalStock !== null || isCanboso ? syncedAt : null,
+          supplierProvider: item.supplierProvider ?? null,
+          supplierProductId: item.supplierProductId ?? null,
+          supplierProductType: item.supplierProductType ?? null,
+          supplierPriceCents: item.supplierPriceCents ?? null,
+          priceLocked: false,
+          purchaseRequirements: item.purchaseRequirements ?? null,
         })
         .onConflictDoUpdate({
           target: products.slug,
-          set: {
-            category: item.category,
-            titleEn: item.titleEn,
-            titlePt: item.titlePt,
-            summaryEn: item.summaryEn,
-            summaryPt: item.summaryPt,
-            descriptionEn: item.descriptionEn,
-            descriptionPt: item.descriptionPt,
-            region: item.region,
-            denomination: item.denomination,
-            priceCents: item.priceCents,
-            fulfillmentMode: item.fulfillmentMode,
-            deliveryEstimateEn: item.deliveryEstimateEn,
-            deliveryEstimatePt: item.deliveryEstimatePt,
-            active: item.source === "canboso"
-              ? and(products.active, eq(products.titleEn, item.titleEn), eq(products.descriptionEn, item.descriptionEn))
-              : true,
-            featured: item.featured,
-            ...(item.imageUrl !== undefined ? { imageUrl: item.imageUrl } : {}),
-            ...(item.supplierSold !== undefined
-              ? { supplierSold: item.supplierSold }
-              : {}),
-            externalStock: item.externalStock,
-            stockSyncedAt: item.externalStock !== null ? syncedAt : null,
-          },
+          set: isCanboso
+            ? {
+                titleEn: item.titleEn,
+                summaryEn: item.summaryEn,
+                descriptionEn: item.descriptionEn,
+                region: item.region,
+                denomination: item.denomination,
+                priceCents: sql`CASE WHEN ${products.priceLocked} THEN ${products.priceCents} ELSE ${item.priceCents} END`,
+                fulfillmentMode: item.fulfillmentMode,
+                deliveryEstimateEn: item.deliveryEstimateEn,
+                deliveryEstimatePt: item.deliveryEstimatePt,
+                active: and(
+                  products.active,
+                  eq(products.titleEn, item.titleEn),
+                  eq(products.descriptionEn, item.descriptionEn)
+                ),
+                ...(item.supplierSold !== undefined
+                  ? { supplierSold: item.supplierSold }
+                  : {}),
+                externalStock: item.externalStock,
+                stockSyncedAt: syncedAt,
+                supplierProvider: item.supplierProvider ?? "canboso",
+                supplierProductId: item.supplierProductId ?? null,
+                supplierProductType: item.supplierProductType ?? null,
+                supplierPriceCents: item.supplierPriceCents ?? null,
+                purchaseRequirements: item.purchaseRequirements ?? null,
+              }
+            : {
+                category: item.category,
+                titleEn: item.titleEn,
+                titlePt: item.titlePt,
+                summaryEn: item.summaryEn,
+                summaryPt: item.summaryPt,
+                descriptionEn: item.descriptionEn,
+                descriptionPt: item.descriptionPt,
+                region: item.region,
+                denomination: item.denomination,
+                priceCents: item.priceCents,
+                fulfillmentMode: item.fulfillmentMode,
+                deliveryEstimateEn: item.deliveryEstimateEn,
+                deliveryEstimatePt: item.deliveryEstimatePt,
+                active: true,
+                featured: item.featured,
+                ...(item.imageUrl !== undefined ? { imageUrl: item.imageUrl } : {}),
+                ...(item.supplierSold !== undefined
+                  ? { supplierSold: item.supplierSold }
+                  : {}),
+                externalStock: item.externalStock,
+                stockSyncedAt: item.externalStock !== null ? syncedAt : null,
+              },
         });
     }
 

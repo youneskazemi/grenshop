@@ -8,6 +8,8 @@ import {
   VALID_HEADER_NAME,
   validatePublicHttpsUrl,
 } from "@/lib/catalog-import";
+import { getCatalogFeedConfig } from "@/lib/catalog-sync";
+import { redactCanbosoSecrets } from "@/lib/suppliers/canboso";
 
 const ImportRequestSchema = z
   .object({
@@ -66,13 +68,18 @@ export async function POST(request: NextRequest) {
       feedData = JSON.parse(rawJson);
     }
 
-    const items = parseCatalogFeed(feedData);
+    const config = await getCatalogFeedConfig();
+    const items = parseCatalogFeed(feedData, {
+      markupPercent: config?.markupPercent,
+      minProfitCents: config?.minProfitCents,
+    });
     const result = await upsertImportedProducts(items, replaceExisting);
 
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Failed to import catalog";
+    const message = redactCanbosoSecrets(
+      error instanceof Error ? error.message : "Failed to import catalog"
+    );
     return NextResponse.json({ error: message }, { status: 400 });
   }
 }

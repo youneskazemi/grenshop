@@ -26,6 +26,7 @@ export async function GET() {
       slug: products.slug,
       titleEn: products.titleEn,
       fulfillmentMode: products.fulfillmentMode,
+      supplierProvider: products.supplierProvider,
       priceCents: products.priceCents,
       availableCount: sql<number>`coalesce(sum(case when ${codeInventory.status} = 'available' then 1 else 0 end), 0)::int`,
       deliveredCount: sql<number>`coalesce(sum(case when ${codeInventory.status} = 'delivered' then 1 else 0 end), 0)::int`,

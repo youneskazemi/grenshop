@@ -53,6 +53,7 @@ export async function PATCH(request: NextRequest) {
         category,
         fulfillmentMode,
         priceAction,
+        priceLocked,
         imageUrl,
       } = parsedBulk.data;
       if (
@@ -61,6 +62,7 @@ export async function PATCH(request: NextRequest) {
         category === undefined &&
         fulfillmentMode === undefined &&
         priceAction === undefined &&
+        priceLocked === undefined &&
         imageUrl === undefined
       ) {
         return NextResponse.json(
@@ -89,6 +91,7 @@ export async function PATCH(request: NextRequest) {
       productId,
       active,
       priceCents,
+      priceLocked,
       featured,
       category,
       fulfillmentMode,
@@ -96,7 +99,11 @@ export async function PATCH(request: NextRequest) {
     } = parsed.data;
     const updates: Partial<typeof products.$inferInsert> = {};
     if (active !== undefined) updates.active = active;
-    if (priceCents !== undefined) updates.priceCents = priceCents;
+    if (priceCents !== undefined) {
+      updates.priceCents = priceCents;
+      if (priceLocked === undefined) updates.priceLocked = true;
+    }
+    if (priceLocked !== undefined) updates.priceLocked = priceLocked;
     if (featured !== undefined) updates.featured = featured;
     if (category !== undefined) updates.category = category;
     if (fulfillmentMode !== undefined) updates.fulfillmentMode = fulfillmentMode;

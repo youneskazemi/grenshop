@@ -1,0 +1,153 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { getServerSession } from "@/lib/auth";
+import {
+  tgDeleteWebhook,
+  tgGetMe,
+  tgGetWebhookInfo,
+  tgSetMyCommands,
+  tgSetWebhook,
+} from "@/lib/telegram/api";
+import { getBotCommands } from "@/lib/telegram/i18n";
+import {
+  getPublicAppUrl,
+  isTelegramBotConfigured,
+} from "@/lib/telegram/notify";
+
+async function requireAdmin() {
+  const session = await getServerSession();
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (session.user.role !== "admin") {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  return null;
+}
+
+const TelegramAdminActionSchema = z.object({
+  action: z.enum(["sync_commands", "register_webhook", "delete_webhook"]),
+});
+
+export async function GET() {
+  const denied = await requireAdmin();
+  if (denied) return denied;
+
+  const configured = isTelegramBotConfigured();
+  const webhookSecretConfigured = Boolean(
+    process.env.TELEGRAM_WEBHOOK_SECRET?.trim()
+  );
+  const appUrl = getPublicAppUrl();
+  const botUsername =
+    process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME?.trim() || null;
+
+  let botInfo = null;
+  let webhookInfo = null;
+  if (configured) {
+    const [meRes, whRes] = await Promise.all([tgGetMe(), tgGetWebhookInfo()]);
+    if (meRes.ok && meRes.result) {
+      botInfo = {
+        id: meRes.result.id,
+        username: meRes.result.username ?? null,
+        firstName: meRes.result.first_name,
+      };
+    }
+    if (whRes.ok && whRes.result) {
+      webhookInfo = whRes.result;
+    }
+  }
+
+  return NextResponse.json({
+    configured,
+    botUsername,
+    webhookSecretConfigured,
+    appUrl,
+    botInfo,
+    webhookInfo,
+  });
+}
+
+export async function POST(request: NextRequest) {
+  const denied = await requireAdmin();
+  if (denied) return denied;
+
+  if (!isTelegramBotConfigured()) {
+    return NextResponse.json(
+      { error: "TELEGRAM_BOT_TOKEN is not configured" },
+      { status: 400 }
+    );
+  }
+
+  const body = await request.json().catch(() => null);
+  const parsed = TelegramAdminActionSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid Telegram bot action" },
+      { status: 400 }
+    );
+  }
+
+  const { action } = parsed.data;
+
+  if (action === "sync_commands") {
+    const enRes = await tgSetMyCommands(getBotCommands("en"));
+    const ptRes = await tgSetMyCommands(getBotCommands("pt-BR"), "pt");
+    if (!enRes.ok) {
+      return NextResponse.json(
+        { error: enRes.error || "Failed to sync bot commands" },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({
+      ok: true,
+      enSynced: enRes.ok,
+      ptSynced: ptRes.ok,
+    });
+  }
+
+  if (action === "register_webhook") {
+    const appUrl = getPublicAppUrl();
+    const secret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() ?? "";
+    if (!appUrl.startsWith("https://")) {
+      return NextResponse.json(
+        {
+          error:
+            "NEXT_PUBLIC_APP_URL must start with https:// to register a Telegram webhook. Use `npm run bot:dev` for local polling.",
+        },
+        { status: 400 }
+      );
+    }
+    if (!secret) {
+      return NextResponse.json(
+        { error: "TELEGRAM_WEBHOOK_SECRET is not set in .env" },
+        { status: 400 }
+      );
+    }
+
+    const webhookUrl = `${appUrl}/api/telegram/webhook`;
+    const whRes = await tgSetWebhook(webhookUrl, secret);
+    await tgSetMyCommands(getBotCommands("en"));
+    await tgSetMyCommands(getBotCommands("pt-BR"), "pt");
+
+    if (!whRes.ok) {
+      return NextResponse.json(
+        { error: whRes.error || "Failed to register Telegram webhook" },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ ok: true, webhookUrl });
+  }
+
+  if (action === "delete_webhook") {
+    const delRes = await tgDeleteWebhook(false);
+    if (!delRes.ok) {
+      return NextResponse.json(
+        { error: delRes.error || "Failed to clear Telegram webhook" },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ ok: true });
+  }
+
+  return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
+}

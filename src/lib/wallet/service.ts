@@ -10,13 +10,22 @@ import {
   walletTopups,
   walletTransactions,
   type FulfillmentStatus,
+  type OrderSupplierInputs,
   type PaymentStatus,
   type UsdtNetwork,
   type WalletTransactionType,
 } from "@/db/schema";
 import { verifyLiveStockForCheckout } from "@/lib/catalog-sync";
+import { fulfillCanbosoOrder } from "@/lib/fulfillment/canboso";
 import { formatCentsToUsdt, getPaymentProvider } from "@/lib/payments";
 import type { WebhookEvent } from "@/lib/payments/types";
+import { validateOrderSupplierInputs } from "@/lib/suppliers/canboso";
+import {
+  escapeTelegramHtml,
+  getPublicAppUrl,
+  notifyAdminsTelegram,
+  notifyUserTelegramByUserId,
+} from "@/lib/telegram/notify";
 
 const SETTLED_PAYMENT_STATUSES = new Set<PaymentStatus>([
   "confirmed",
@@ -230,7 +239,7 @@ export async function processWalletTopupWebhookEvent(event: WebhookEvent): Promi
   creditedAmountCents?: number;
   balanceAfterCents?: number;
 }> {
-  return db.transaction(async (tx) => {
+  const txRes = await db.transaction(async (tx) => {
     const lockedRes = event.orderId
       ? await tx.execute<{
           id: string;
@@ -332,6 +341,8 @@ export async function processWalletTopupWebhookEvent(event: WebhookEvent): Promi
         found: true,
         alreadyCredited: Boolean(existingTx),
         topupId: topup.id,
+        userId: topup.user_id,
+        referenceNumber: topup.reference_number,
         status: nextStatus,
         creditedAmountCents: existingTx ? 0 : topup.amount_cents,
         balanceAfterCents,
@@ -354,6 +365,37 @@ export async function processWalletTopupWebhookEvent(event: WebhookEvent): Promi
       creditedAmountCents: 0,
     };
   });
+
+  if (
+    txRes.found &&
+    !txRes.alreadyCredited &&
+    (txRes.creditedAmountCents ?? 0) > 0 &&
+    txRes.userId
+  ) {
+    const walletUrl = `${getPublicAppUrl()}/en/wallet`;
+    void notifyUserTelegramByUserId(
+      txRes.userId,
+      [
+        `💰 <b>Wallet Top-Up Confirmed</b>`,
+        `Credited: <b>+${formatCentsToUsdt(txRes.creditedAmountCents!)} USDT</b> (${escapeTelegramHtml(txRes.referenceNumber ?? "")})`,
+        txRes.balanceAfterCents !== undefined
+          ? `New balance: <b>${formatCentsToUsdt(txRes.balanceAfterCents)} USDT</b>`
+          : null,
+        `<a href="${escapeTelegramHtml(walletUrl)}">Open GrenShop Wallet</a>`,
+      ]
+        .filter(Boolean)
+        .join("\n")
+    ).catch(() => {});
+  }
+
+  return {
+    found: txRes.found,
+    alreadyCredited: txRes.alreadyCredited,
+    topupId: txRes.topupId,
+    status: txRes.status,
+    creditedAmountCents: txRes.creditedAmountCents,
+    balanceAfterCents: txRes.balanceAfterCents,
+  };
 }
 
 export async function createAndPayOrderWithWallet(params: {
@@ -361,6 +403,7 @@ export async function createAndPayOrderWithWallet(params: {
   customerEmail: string;
   productId: string;
   quantity: number;
+  supplierInputs?: OrderSupplierInputs | null;
   idempotencyKey?: string;
 }) {
   const idempotencyKey = params.idempotencyKey ?? crypto.randomUUID();
@@ -387,14 +430,27 @@ export async function createAndPayOrderWithWallet(params: {
     throw new WalletError(404, "Product not found or inactive");
   }
 
+  const inputValidation = validateOrderSupplierInputs(
+    product,
+    params.quantity,
+    params.supplierInputs,
+    normalizedEmail
+  );
+  if (!inputValidation.ok) {
+    throw new WalletError(400, inputValidation.error);
+  }
+
   const stockCheck = await verifyLiveStockForCheckout(product, params.quantity);
   if (!stockCheck.ok) {
     throw new WalletError(stockCheck.status, stockCheck.error);
   }
   const activeProduct = stockCheck.product;
-  const totalPriceCents = activeProduct.priceCents * params.quantity;
+  const isCanboso = activeProduct.supplierProvider === "canboso";
+  const unitPriceCents =
+    activeProduct.priceCents * inputValidation.priceMultiplier;
+  const totalPriceCents = unitPriceCents * params.quantity;
 
-  return db.transaction(async (tx) => {
+  const txResult = await db.transaction(async (tx) => {
     const lockedUser = await tx.execute<{
       id: string;
       wallet_balance_cents: number;
@@ -420,7 +476,7 @@ export async function createAndPayOrderWithWallet(params: {
     let fulfilledAt: Date | null = null;
     let claimedIds: string[] = [];
 
-    if (activeProduct.fulfillmentMode === "instant_code") {
+    if (!isCanboso && activeProduct.fulfillmentMode === "instant_code") {
       const availableRows = await tx.execute<{
         id: string;
         code_value: string;
@@ -466,7 +522,7 @@ export async function createAndPayOrderWithWallet(params: {
         customerEmail: normalizedEmail,
         productId: activeProduct.id,
         quantity: params.quantity,
-        unitPriceCents: activeProduct.priceCents,
+        unitPriceCents,
         totalPriceCents,
         currency: "USDT",
         network: "WALLET",
@@ -477,6 +533,9 @@ export async function createAndPayOrderWithWallet(params: {
         paymentStatus: "confirmed",
         fulfillmentStatus,
         deliveredPayload,
+        supplierInputs: inputValidation.normalizedInputs,
+        supplierProvider: activeProduct.supplierProvider ?? null,
+        supplierOrderStatus: isCanboso ? "queued" : null,
         idempotencyKey,
         expiresAt: now,
         paidAt: now,
@@ -520,6 +579,43 @@ export async function createAndPayOrderWithWallet(params: {
 
     return { order: createdOrder, balanceAfterCents };
   });
+
+  if (isCanboso) {
+    await fulfillCanbosoOrder(txResult.order.id);
+    const [refreshedOrder] = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.id, txResult.order.id))
+      .limit(1);
+    if (refreshedOrder) {
+      return {
+        order: refreshedOrder,
+        balanceAfterCents: txResult.balanceAfterCents,
+      };
+    }
+  } else if (txResult.order.fulfillmentStatus === "fulfilled") {
+    const checkoutUrl = `${getPublicAppUrl()}/en/checkout/${txResult.order.id}`;
+    void notifyUserTelegramByUserId(
+      params.userId,
+      [
+        `✅ <b>Order ${escapeTelegramHtml(txResult.order.orderNumber)} Delivered</b>`,
+        `Item: ${escapeTelegramHtml(activeProduct.titleEn)} (x${params.quantity})`,
+        `<a href="${escapeTelegramHtml(checkoutUrl)}">Open your code vault</a>`,
+      ].join("\n")
+    ).catch(() => {});
+  } else if (txResult.order.fulfillmentStatus === "manual_pending") {
+    const adminUrl = `${getPublicAppUrl()}/en/admin`;
+    void notifyAdminsTelegram(
+      [
+        `📦 <b>New Paid Manual Order</b>`,
+        `Order: <code>${escapeTelegramHtml(txResult.order.orderNumber)}</code>`,
+        `Item: ${escapeTelegramHtml(activeProduct.titleEn)} (x${params.quantity})`,
+        `<a href="${escapeTelegramHtml(adminUrl)}">Open Fulfillment Queue</a>`,
+      ].join("\n")
+    ).catch(() => {});
+  }
+
+  return txResult;
 }
 
 export async function refundOrderToWallet(params: {
@@ -533,7 +629,7 @@ export async function refundOrderToWallet(params: {
   refundedCents: number;
   balanceAfterCents?: number;
 }> {
-  return db.transaction(async (tx) => {
+  const txRes = await db.transaction(async (tx) => {
     const lockedOrderRes = await tx.execute<{
       id: string;
       order_number: string;
@@ -562,7 +658,7 @@ export async function refundOrderToWallet(params: {
 
     if (existingRefund || order.payment_status === "refunded") {
       return {
-        ok: true,
+        ok: true as const,
         alreadyRefunded: true,
         refundedCents: 0,
         balanceAfterCents: existingRefund?.balanceAfterCents,
@@ -663,10 +759,36 @@ export async function refundOrderToWallet(params: {
     });
 
     return {
-      ok: true,
+      ok: true as const,
       alreadyRefunded: false,
       refundedCents: refundAmountCents,
       balanceAfterCents,
+      targetUserId,
+      orderNumber: order.order_number,
     };
   });
+
+  if (!txRes.alreadyRefunded && txRes.targetUserId) {
+    const walletUrl = `${getPublicAppUrl()}/en/wallet`;
+    void notifyUserTelegramByUserId(
+      txRes.targetUserId,
+      [
+        `↩️ <b>Order ${escapeTelegramHtml(txRes.orderNumber ?? "")} Refunded to Wallet</b>`,
+        `Credited: <b>+${formatCentsToUsdt(txRes.refundedCents)} USDT</b>`,
+        txRes.balanceAfterCents !== undefined
+          ? `New balance: <b>${formatCentsToUsdt(txRes.balanceAfterCents)} USDT</b>`
+          : null,
+        `<a href="${escapeTelegramHtml(walletUrl)}">Open GrenShop Wallet</a>`,
+      ]
+        .filter(Boolean)
+        .join("\n")
+    ).catch(() => {});
+  }
+
+  return {
+    ok: txRes.ok,
+    alreadyRefunded: txRes.alreadyRefunded,
+    refundedCents: txRes.refundedCents,
+    balanceAfterCents: txRes.balanceAfterCents,
+  };
 }

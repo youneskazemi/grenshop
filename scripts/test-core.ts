@@ -3,10 +3,12 @@ import crypto from "node:crypto";
 import { eq, inArray, sql } from "drizzle-orm";
 import { db, pool } from "../src/db";
 import {
+  catalogFeedConfig,
   codeInventory,
   orders,
   paymentEvents,
   products,
+  telegramBotSessions,
   user,
   walletTopups,
   walletTransactions,
@@ -15,6 +17,10 @@ import {
   applyBulkCatalogUpdate,
   SafeImageUrlSchema,
 } from "../src/lib/admin-catalog";
+import {
+  fulfillCanbosoOrder,
+  syncCanbosoOrderStatus,
+} from "../src/lib/fulfillment/canboso";
 import { processPaymentWebhookEvent } from "../src/lib/fulfillment/service";
 import { classifyPaidAmount, formatCentsToUsdt } from "../src/lib/payments/helpers";
 import {
@@ -22,7 +28,24 @@ import {
   NowPaymentsProvider,
 } from "../src/lib/payments/nowpayments";
 import { SandboxPaymentProvider, signSandboxWebhook } from "../src/lib/payments/sandbox";
+import {
+  CanbosoApiError,
+  computeRetailPriceCents,
+  fetchCanbosoBalance,
+  redactCanbosoSecrets,
+  resetCanbosoRateLimitStateForTests,
+  validateOrderSupplierInputs,
+} from "../src/lib/suppliers/canboso";
 import { computeTelegramHash, verifyTelegramLogin } from "../src/lib/telegram-auth";
+import { verifyTelegramWebhookSecret } from "../src/lib/telegram/api";
+import { handleTelegramUpdate } from "../src/lib/telegram/bot";
+import {
+  checkAndNotifyLowCanbosoBalance,
+  escapeTelegramHtml,
+  redactTelegramToken,
+  sendTelegramMessage,
+} from "../src/lib/telegram/notify";
+import { ensureTelegramUser } from "../src/lib/telegram/user";
 import {
   parseCatalogFeed,
   upsertImportedProducts,
@@ -49,6 +72,14 @@ import {
 } from "../src/lib/wallet/service";
 
 async function runTests() {
+  // Prevent sections 1-9 from sending real Telegram DMs or background syncs during automated tests.
+  const prevTelegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevAdminTelegramIds = process.env.ADMIN_TELEGRAM_IDS;
+  const prevDisableBgSync = process.env.DISABLE_BACKGROUND_CATALOG_SYNC;
+  delete process.env.TELEGRAM_BOT_TOKEN;
+  process.env.DISABLE_BACKGROUND_CATALOG_SYNC = "1";
+
+  try {
   // 1. Money helpers & amount classification
   assert.equal(formatCentsToUsdt(2050), "20.50");
   assert.equal(classifyPaidAmount(2050, 2050), "confirmed");
@@ -152,6 +183,19 @@ async function runTests() {
   assert.throws(() => parseCatalogFeed([{ titleEn: "", priceUsd: 10 }]));
   assert.throws(() => parseCatalogFeed([{ titleEn: "Bad Stock", priceUsd: 10, stock: -1 }]));
 
+  // 3c-2. Canboso pricing markup, all 3 product types, nullable stock & secret redaction
+  assert.equal(computeRetailPriceCents(40, 35, 50), 90);
+  assert.equal(computeRetailPriceCents(349, 35, 50), 471);
+  assert.equal(computeRetailPriceCents(1000, 35, 50), 1350);
+  assert.equal(
+    redactCanbosoSecrets("GET https://canboso.com/api?key=tgb_secret123 failed"),
+    "GET https://canboso.com/api?key=[REDACTED] failed"
+  );
+  assert.equal(
+    redactCanbosoSecrets("Token tgb_secret123 failed"),
+    "Token tgb_[REDACTED] failed"
+  );
+
   const supplierProduct = {
     productId: "64f0c0f2b90c2b4c5a123456",
     productType: "account",
@@ -160,27 +204,113 @@ async function runTests() {
     availability: { available: 0 },
     purchaseRequirements: {},
   };
-  const supplierFeed = { success: true, walletCurrency: "USD", products: [supplierProduct] };
-  const [supplierItem] = parseCatalogFeed({
+  const supplierFeed = {
+    success: true,
+    walletCurrency: "USD",
+    products: [supplierProduct],
+  };
+  const canbosoParsed = parseCatalogFeed({
     ...supplierFeed,
-    products: [supplierProduct, {
-      ...supplierProduct,
-      productId: "slot_chatgpt_business",
-      productType: "slot",
-      purchaseRequirements: { customerEmail: true },
-    }],
+    products: [
+      supplierProduct,
+      {
+        ...supplierProduct,
+        productId: "slot_chatgpt_business",
+        productType: "slot",
+        name: "ChatGPT Business Slot",
+        availability: { available: null },
+        purchaseRequirements: {
+          customerEmail: true,
+          slotMonths: true,
+          quantityFixed: 1,
+          allowedMonths: [1, 3, 6, 12],
+        },
+      },
+      {
+        ...supplierProduct,
+        productId: "64f0c0f2b90c2b4c5a654322",
+        productType: "upgrade_account",
+        name: "Spotify Upgrade",
+        availability: { available: 12 },
+        purchaseRequirements: { customerAccounts: true },
+      },
+    ],
   });
+  assert.equal(canbosoParsed.length, 3);
+  const [supplierItem, slotItem, upgradeItem] = canbosoParsed;
   assert.equal(supplierItem.source, "canboso");
   assert.equal(supplierItem.slug, `canboso-${supplierProduct.productId}`);
   assert.equal(supplierItem.titleEn, supplierProduct.name);
-  assert.equal(supplierItem.priceCents, 349);
+  assert.equal(supplierItem.supplierPriceCents, 349);
+  assert.equal(supplierItem.priceCents, 471);
   assert.equal(supplierItem.externalStock, 0);
-  assert.equal(supplierItem.fulfillmentMode, "manual_queue");
+  assert.equal(supplierItem.fulfillmentMode, "instant_code");
+  assert.equal(slotItem.externalStock, null);
+  assert.equal(slotItem.fulfillmentMode, "instant_code");
+  assert.equal(slotItem.supplierProductType, "slot");
+  assert.equal(upgradeItem.fulfillmentMode, "manual_queue");
+  assert.equal(upgradeItem.supplierProductType, "upgrade_account");
   assert.throws(() => parseCatalogFeed({ ...supplierFeed, products: [supplierProduct, supplierProduct] }), /Duplicate Canboso/);
   assert.throws(() => parseCatalogFeed({ ...supplierFeed, products: [{ ...supplierProduct, price: { amount: 3.49, currency: "VND" } }] }));
 
-  // 3d. DB persistence test for upsertImportedProducts externalStock + stockSyncedAt
+  // 3c-3. Supplier input validation for slot & upgrade_account
+  const slotCheckBadMonths = validateOrderSupplierInputs(
+    {
+      supplierProvider: "canboso",
+      supplierProductId: "slot_chatgpt_business",
+      supplierProductType: "slot",
+      purchaseRequirements: {
+        customerEmail: true,
+        slotMonths: true,
+        quantityFixed: 1,
+        allowedMonths: [1, 3, 6, 12],
+      },
+    },
+    1,
+    { customerEmail: "user@example.com", slotMonths: 2 },
+    "user@example.com"
+  );
+  assert.equal(slotCheckBadMonths.ok, false);
+
+  const slotCheckOk = validateOrderSupplierInputs(
+    {
+      supplierProvider: "canboso",
+      supplierProductId: "slot_chatgpt_business",
+      supplierProductType: "slot",
+      purchaseRequirements: {
+        customerEmail: true,
+        slotMonths: true,
+        quantityFixed: 1,
+        allowedMonths: [1, 3, 6, 12],
+      },
+    },
+    1,
+    { customerEmail: "invite@example.com", slotMonths: 3 },
+    "checkout@example.com"
+  );
+  assert.equal(slotCheckOk.ok, true);
+  if (slotCheckOk.ok) {
+    assert.equal(slotCheckOk.priceMultiplier, 3);
+    assert.equal(slotCheckOk.normalizedInputs?.customerEmail, "invite@example.com");
+  }
+
+  const upgradeDup = validateOrderSupplierInputs(
+    {
+      supplierProvider: "canboso",
+      supplierProductId: "64f0c0f2b90c2b4c5a654322",
+      supplierProductType: "upgrade_account",
+      purchaseRequirements: { customerAccounts: true },
+    },
+    2,
+    { customerAccounts: ["AccOne", "accone"] },
+    "checkout@example.com"
+  );
+  assert.equal(upgradeDup.ok, false);
+
+  // 3d. DB persistence test for upsertImportedProducts (including priceLocked & admin edits preservation)
   const testSyncSlug = `test-live-sync-${crypto.randomBytes(4).toString("hex")}`;
+  const canbosoTestProdId = "abcdef1234567890abcdef12";
+  const canbosoTestSlug = `canboso-${canbosoTestProdId}`;
   try {
     const syncItems = parseCatalogFeed([
       {
@@ -204,8 +334,63 @@ async function runTests() {
     assert.equal(storedProduct.externalStock, 7);
     assert.equal(storedProduct.descriptionEn, "✅ Unicode description survives catalog sync");
     assert.ok(storedProduct.stockSyncedAt instanceof Date, "stockSyncedAt should be recorded");
+
+    // Canboso priceLocked preservation
+    const cbItems1 = parseCatalogFeed({
+      success: true,
+      walletCurrency: "USD",
+      products: [
+        {
+          productId: canbosoTestProdId,
+          name: "Locked Price Test Item",
+          productType: "account",
+          price: { amount: 2.0, currency: "USD" },
+          availability: { available: 5 },
+          purchaseRequirements: {},
+        },
+      ],
+    });
+    await upsertImportedProducts(cbItems1, false);
+    await db
+      .update(products)
+      .set({
+        priceCents: 999,
+        priceLocked: true,
+        category: "gift_cards",
+        featured: true,
+        imageUrl: "/images/locked.png",
+      })
+      .where(eq(products.slug, canbosoTestSlug));
+
+    const cbItems2 = parseCatalogFeed({
+      success: true,
+      walletCurrency: "USD",
+      products: [
+        {
+          productId: canbosoTestProdId,
+          name: "Locked Price Test Item",
+          productType: "account",
+          price: { amount: 3.0, currency: "USD" },
+          availability: { available: 9 },
+          purchaseRequirements: {},
+        },
+      ],
+    });
+    await upsertImportedProducts(cbItems2, false);
+    const [lockedAfter] = await db
+      .select()
+      .from(products)
+      .where(eq(products.slug, canbosoTestSlug))
+      .limit(1);
+    assert.equal(lockedAfter?.priceCents, 999);
+    assert.equal(lockedAfter?.supplierPriceCents, 300);
+    assert.equal(lockedAfter?.externalStock, 9);
+    assert.equal(lockedAfter?.category, "gift_cards");
+    assert.equal(lockedAfter?.featured, true);
+    assert.equal(lockedAfter?.imageUrl, "/images/locked.png");
   } finally {
     await db.delete(products).where(eq(products.slug, testSyncSlug));
+    await db.delete(products).where(eq(products.slug, canbosoTestSlug));
   }
 
   // 4. End-to-end DB idempotency test for processPaymentWebhookEvent
@@ -576,6 +761,8 @@ async function runTests() {
   // 8. End-to-end wallet top-up, wallet checkout, refund & admin adjustments
   const walletUserId = `test_wlt_user_${crypto.randomUUID().slice(0, 8)}`;
   const walletUserEmail = `${walletUserId}@grenshop.local`;
+  const walletTestProdId = `test_wlt_prod_${crypto.randomUUID().slice(0, 8)}`;
+  const walletTestCodeId = `test_wlt_code_${crypto.randomUUID().slice(0, 8)}`;
   await db.insert(user).values({
     id: walletUserId,
     name: "Wallet Test User",
@@ -583,6 +770,30 @@ async function runTests() {
     emailVerified: true,
     role: "customer",
     walletBalanceCents: 0,
+  });
+  await db.insert(products).values({
+    id: walletTestProdId,
+    slug: `test-wallet-item-${Date.now()}`,
+    category: "gift_cards",
+    titleEn: "Wallet Test Card $20.50",
+    titlePt: "Wallet Test Card $20.50",
+    summaryEn: "Test",
+    summaryPt: "Test",
+    descriptionEn: "Test",
+    descriptionPt: "Test",
+    region: "Global",
+    denomination: "$20.50",
+    priceCents: 2050,
+    fulfillmentMode: "instant_code",
+    deliveryEstimateEn: "Instant",
+    deliveryEstimatePt: "Imediato",
+    active: true,
+  });
+  await db.insert(codeInventory).values({
+    id: walletTestCodeId,
+    productId: walletTestProdId,
+    codeValue: "TEST-WALLET-CODE-2050",
+    status: "available",
   });
 
   let walletOrderId: string | null = null;
@@ -619,7 +830,7 @@ async function runTests() {
     const paidWithWallet = await createAndPayOrderWithWallet({
       userId: walletUserId,
       customerEmail: walletUserEmail,
-      productId: "prod_steam_20",
+      productId: walletTestProdId,
       quantity: 1,
     });
     walletOrderId = paidWithWallet.order.id;
@@ -633,7 +844,7 @@ async function runTests() {
         createAndPayOrderWithWallet({
           userId: walletUserId,
           customerEmail: walletUserEmail,
-          productId: "prod_steam_20",
+          productId: walletTestProdId,
           quantity: 1,
         }),
       (err: unknown) =>
@@ -710,12 +921,784 @@ async function runTests() {
       .delete(walletTransactions)
       .where(eq(walletTransactions.userId, walletUserId));
     await db.delete(walletTopups).where(eq(walletTopups.userId, walletUserId));
+    await db.delete(codeInventory).where(eq(codeInventory.id, walletTestCodeId));
+    await db.delete(products).where(eq(products.id, walletTestProdId));
     await db.delete(user).where(eq(user.id, walletUserId));
   }
 
-  console.log(
-    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata, wallet)."
+  // 9. Canboso fulfillment (mocked fetchImpl), status sync & 429 circuit breaker
+  resetCanbosoRateLimitStateForTests();
+  const prevCanbosoKey = process.env.CANBOSO_API_KEY;
+  process.env.CANBOSO_API_KEY = "tgb_test_mock_key_00000000";
+
+  // 9a. 429 circuit breaker test
+  let cbHttpCalls = 0;
+  const mock429Fetch = (async () => {
+    cbHttpCalls++;
+    return new Response(
+      JSON.stringify({
+        success: false,
+        code: "RATE_LIMITED",
+        message: "Too many requests",
+        rateLimit: { scope: "balance_buyer", penaltyLevel: 1, retryAfter: 60 },
+      }),
+      {
+        status: 429,
+        headers: {
+          "Content-Type": "application/json",
+          "Retry-After": "60",
+          "X-RateLimit-Scope": "balance_buyer",
+          "X-RateLimit-Penalty-Level": "1",
+        },
+      }
+    );
+  }) as typeof fetch;
+
+  await assert.rejects(
+    () => fetchCanbosoBalance("tgb_test_mock_key_00000000", { fetchImpl: mock429Fetch }),
+    (err: unknown) => err instanceof CanbosoApiError && err.status === 429
   );
+  assert.equal(cbHttpCalls, 1);
+  // Second call during penalty window must short-circuit without HTTP fetch
+  await assert.rejects(
+    () => fetchCanbosoBalance("tgb_test_mock_key_00000000", { fetchImpl: mock429Fetch }),
+    (err: unknown) => err instanceof CanbosoApiError && err.status === 429
+  );
+  assert.equal(cbHttpCalls, 1, "Circuit breaker must prevent second HTTP request during 429 window");
+  resetCanbosoRateLimitStateForTests();
+
+  // 9b. Canboso account instant fulfillment, idempotency, slot waiting_seller -> sync completed, and 400 fallback
+  const cbProdAccId = `prod_cb_acc_${crypto.randomBytes(4).toString("hex")}`;
+  const cbProdSlotId = `prod_cb_slot_${crypto.randomBytes(4).toString("hex")}`;
+  const cbOrdAccId = `ord_cb_acc_${crypto.randomUUID()}`;
+  const cbOrdSlotId = `ord_cb_slot_${crypto.randomUUID()}`;
+  const cbOrdFailId = `ord_cb_fail_${crypto.randomUUID()}`;
+
+  await db.insert(products).values([
+    {
+      id: cbProdAccId,
+      slug: `canboso-mock-acc-${Date.now()}`,
+      category: "software_licenses",
+      titleEn: "Mock Canboso Account",
+      titlePt: "Mock Canboso Account",
+      summaryEn: "Mock",
+      summaryPt: "Mock",
+      descriptionEn: "Mock",
+      descriptionPt: "Mock",
+      region: "Global",
+      denomination: "Standard",
+      priceCents: 200,
+      fulfillmentMode: "instant_code",
+      deliveryEstimateEn: "Instant",
+      deliveryEstimatePt: "Imediato",
+      active: true,
+      supplierProvider: "canboso",
+      supplierProductId: "64f0c0f2b90c2b4c5a123456",
+      supplierProductType: "account",
+      supplierPriceCents: 100,
+      purchaseRequirements: {},
+    },
+    {
+      id: cbProdSlotId,
+      slug: `canboso-mock-slot-${Date.now()}`,
+      category: "software_licenses",
+      titleEn: "Mock Canboso Slot",
+      titlePt: "Mock Canboso Slot",
+      summaryEn: "Mock",
+      summaryPt: "Mock",
+      descriptionEn: "Mock",
+      descriptionPt: "Mock",
+      region: "Global",
+      denomination: "Standard",
+      priceCents: 500,
+      fulfillmentMode: "manual_queue",
+      deliveryEstimateEn: "5 min",
+      deliveryEstimatePt: "5 min",
+      active: true,
+      supplierProvider: "canboso",
+      supplierProductId: "64f0c0f2b90c2b4c5a654321",
+      supplierProductType: "slot",
+      supplierPriceCents: 300,
+      purchaseRequirements: { customerEmail: true, quantityFixed: 1 },
+    },
+  ]);
+
+  await db.insert(orders).values([
+    {
+      id: cbOrdAccId,
+      orderNumber: `GS-CB1-${crypto.randomBytes(2).toString("hex").toUpperCase()}`,
+      customerEmail: "buyer@example.com",
+      productId: cbProdAccId,
+      quantity: 1,
+      unitPriceCents: 200,
+      totalPriceCents: 200,
+      currency: "USDT",
+      network: "WALLET",
+      paymentProvider: "wallet",
+      providerPaymentId: `wlt_${cbOrdAccId}`,
+      payAddress: "GRENSHOP_WALLET",
+      payAmount: "2.00",
+      paymentStatus: "confirmed",
+      fulfillmentStatus: "manual_pending",
+      supplierProvider: "canboso",
+      supplierOrderStatus: "queued",
+      idempotencyKey: `idem_${cbOrdAccId}`,
+      expiresAt: new Date(Date.now() + 600_000),
+      paidAt: new Date(),
+    },
+    {
+      id: cbOrdSlotId,
+      orderNumber: `GS-CB2-${crypto.randomBytes(2).toString("hex").toUpperCase()}`,
+      customerEmail: "buyer@example.com",
+      productId: cbProdSlotId,
+      quantity: 1,
+      unitPriceCents: 500,
+      totalPriceCents: 500,
+      currency: "USDT",
+      network: "WALLET",
+      paymentProvider: "wallet",
+      providerPaymentId: `wlt_${cbOrdSlotId}`,
+      payAddress: "GRENSHOP_WALLET",
+      payAmount: "5.00",
+      paymentStatus: "confirmed",
+      fulfillmentStatus: "manual_pending",
+      supplierProvider: "canboso",
+      supplierOrderStatus: "queued",
+      supplierInputs: { customerEmail: "invite@example.com" },
+      idempotencyKey: `idem_${cbOrdSlotId}`,
+      expiresAt: new Date(Date.now() + 600_000),
+      paidAt: new Date(),
+    },
+    {
+      id: cbOrdFailId,
+      orderNumber: `GS-CB3-${crypto.randomBytes(2).toString("hex").toUpperCase()}`,
+      customerEmail: "buyer@example.com",
+      productId: cbProdAccId,
+      quantity: 1,
+      unitPriceCents: 200,
+      totalPriceCents: 200,
+      currency: "USDT",
+      network: "WALLET",
+      paymentProvider: "wallet",
+      providerPaymentId: `wlt_${cbOrdFailId}`,
+      payAddress: "GRENSHOP_WALLET",
+      payAmount: "2.00",
+      paymentStatus: "confirmed",
+      fulfillmentStatus: "manual_pending",
+      supplierProvider: "canboso",
+      supplierOrderStatus: "queued",
+      idempotencyKey: `idem_${cbOrdFailId}`,
+      expiresAt: new Date(Date.now() + 600_000),
+      paidAt: new Date(),
+    },
+  ]);
+
+  try {
+    let purchaseCalls = 0;
+    const mockAccountFetch = (async (_url, init) => {
+      purchaseCalls++;
+      const headers = init?.headers as Record<string, string>;
+      assert.equal(headers["Idempotency-Key"], `grenshop-${cbOrdAccId}`);
+      return new Response(
+        JSON.stringify({
+          success: true,
+          lang: "en",
+          order: {
+            orderCode: "ORDER_MOCK_ACC_1",
+            status: "completed",
+            productId: "64f0c0f2b90c2b4c5a123456",
+            productName: "Mock Canboso Account",
+            productType: "account",
+            quantity: 1,
+            bonusQuantity: 0,
+            finalQuantity: 1,
+          },
+          payment: { amount: 1.0, currency: "USD", balance: 19.0 },
+          delivery: {
+            accounts: [
+              {
+                user: "acc@example.com",
+                password: "pw_secret_value",
+                verifyEmail: "rec@example.com",
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    const accRes = await fulfillCanbosoOrder(cbOrdAccId, {
+      forceRetry: true,
+      fetchImpl: mockAccountFetch,
+    });
+    assert.equal(accRes.ok, true);
+    assert.equal(accRes.status, "fulfilled");
+    assert.equal(purchaseCalls, 1);
+
+    // Second call must skip because order already has supplierOrderCode & fulfilled
+    const accRes2 = await fulfillCanbosoOrder(cbOrdAccId, {
+      forceRetry: true,
+      fetchImpl: mockAccountFetch,
+    });
+    assert.equal(accRes2.skipped, true);
+    assert.equal(purchaseCalls, 1);
+
+    const [storedAccOrd] = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.id, cbOrdAccId))
+      .limit(1);
+    assert.ok(storedAccOrd?.deliveredPayload?.includes("acc@example.com"));
+    assert.ok(storedAccOrd?.deliveredPayload?.includes("pw_secret_value"));
+    assert.equal(storedAccOrd?.supplierOrderCode, "ORDER_MOCK_ACC_1");
+    assert.equal(storedAccOrd?.supplierCostCents, 100);
+
+    // Slot purchase -> paid/waiting_seller, then sync -> completed
+    const mockSlotFetch = (async (_url, init) => {
+      const parsedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      assert.equal(parsedBody.customer_email, "invite@example.com");
+      assert.equal(parsedBody.slot_months, undefined, "Catalog slot must NOT send slot_months");
+      return new Response(
+        JSON.stringify({
+          success: true,
+          lang: "en",
+          order: {
+            orderCode: "ORDER_MOCK_SLOT_1",
+            status: "paid",
+            productId: "64f0c0f2b90c2b4c5a654321",
+            productName: "Mock Canboso Slot",
+            productType: "slot",
+            quantity: 1,
+            bonusQuantity: 0,
+            finalQuantity: 1,
+            customerEmail: "invite@example.com",
+            fulfillmentStatus: "waiting_seller",
+            autoCompleted: false,
+          },
+          payment: { amount: 3.0, currency: "USD", balance: 16.0 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    const slotRes = await fulfillCanbosoOrder(cbOrdSlotId, {
+      forceRetry: true,
+      fetchImpl: mockSlotFetch,
+    });
+    assert.equal(slotRes.ok, true);
+    assert.equal(slotRes.status, "manual_pending");
+
+    const mockOrderLookupFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          orders: [
+            {
+              orderCode: "ORDER_MOCK_SLOT_1",
+              productName: "Mock Canboso Slot",
+              status: "completed",
+              quantity: 1,
+              payment: { amount: 3.0, currency: "USD" },
+              createdAt: "2026-12-11T00:00:00.000Z",
+              paidAt: "2026-12-11T00:00:00.000Z",
+              deliveredAt: "2026-12-11T00:05:00.000Z",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as typeof fetch;
+
+    const syncRes = await syncCanbosoOrderStatus(cbOrdSlotId, {
+      force: true,
+      fetchImpl: mockOrderLookupFetch,
+    });
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.fulfillmentStatus, "fulfilled");
+
+    // 400 Insufficient Canboso wallet balance fallback + secret redaction
+    const mock400Fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          lang: "en",
+          message: "Wallet balance is not enough for key=tgb_test_mock_key_00000000",
+          payment: { currency: "USD", balance: 0 },
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      )) as typeof fetch;
+
+    const failRes = await fulfillCanbosoOrder(cbOrdFailId, {
+      forceRetry: true,
+      fetchImpl: mock400Fetch,
+    });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.status, "manual_pending");
+    const [storedFailOrd] = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.id, cbOrdFailId))
+      .limit(1);
+    assert.equal(storedFailOrd?.supplierOrderStatus, "failed");
+    assert.ok(storedFailOrd?.supplierError?.includes("[REDACTED]"));
+    assert.ok(!storedFailOrd?.supplierError?.includes("tgb_test_mock_key_00000000"));
+  } finally {
+    resetCanbosoRateLimitStateForTests();
+    if (prevCanbosoKey !== undefined) {
+      process.env.CANBOSO_API_KEY = prevCanbosoKey;
+    } else {
+      delete process.env.CANBOSO_API_KEY;
+    }
+    await db
+      .delete(paymentEvents)
+      .where(inArray(paymentEvents.orderId, [cbOrdAccId, cbOrdSlotId, cbOrdFailId]));
+    await db
+      .delete(orders)
+      .where(inArray(orders.id, [cbOrdAccId, cbOrdSlotId, cbOrdFailId]));
+    await db
+      .delete(products)
+      .where(inArray(products.id, [cbProdAccId, cbProdSlotId]));
+  }
+
+  // 10. Telegram notifications & Canboso low-balance alert cooldown/reset
+  assert.equal(
+    escapeTelegramHtml(`Order <A&B> "ok"`),
+    `Order &lt;A&amp;B&gt; "ok"`
+  );
+  assert.equal(
+    redactTelegramToken("https://api.telegram.org/bot123456:ABC_xyz-9/sendMessage"),
+    "https://api.telegram.org/bot[REDACTED]/sendMessage"
+  );
+
+  process.env.TELEGRAM_BOT_TOKEN = "123456:MOCK_TELEGRAM_TOKEN";
+  process.env.ADMIN_TELEGRAM_IDS = "999000111";
+
+  let tgCalls = 0;
+  const mockTgOkFetch = (async () => {
+    tgCalls++;
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  const mockTg403Fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        ok: false,
+        description: "Forbidden: bot was blocked by the user",
+      }),
+      { status: 403, headers: { "Content-Type": "application/json" } }
+    )) as typeof fetch;
+
+  const tgOkRes = await sendTelegramMessage("999000111", "<b>Test</b>", {
+    fetchImpl: mockTgOkFetch,
+  });
+  assert.equal(tgOkRes.ok, true);
+  assert.equal(tgCalls, 1);
+
+  const tg403Res = await sendTelegramMessage("999000111", "<b>Test</b>", {
+    fetchImpl: mockTg403Fetch,
+  });
+  assert.equal(tg403Res.ok, false);
+  assert.equal(tg403Res.blockedByUser, true);
+
+  const [prevFeedRow] = await db
+    .select()
+    .from(catalogFeedConfig)
+    .where(eq(catalogFeedConfig.id, "default"))
+    .limit(1);
+
+  try {
+    await db
+      .insert(catalogFeedConfig)
+      .values({
+        id: "default",
+        feedUrl: "https://canboso.com/api/v2/telegram-buyer/products",
+        lowBalanceThresholdCents: 2000,
+        lastLowBalanceAlertAt: null,
+      })
+      .onConflictDoUpdate({
+        target: catalogFeedConfig.id,
+        set: {
+          lowBalanceThresholdCents: 2000,
+          lastLowBalanceAlertAt: null,
+        },
+      });
+
+    tgCalls = 0;
+    const drop1 = await checkAndNotifyLowCanbosoBalance({
+      balanceUsd: 12.5,
+      currency: "USD",
+      reason: "Test drop 1",
+      fetchImpl: mockTgOkFetch,
+    });
+    assert.equal(drop1.isLow, true);
+    assert.equal(drop1.alerted, true);
+    assert.equal(tgCalls, 1);
+
+    // Second drop within 6h cooldown must NOT send duplicate DM
+    const drop2 = await checkAndNotifyLowCanbosoBalance({
+      balanceUsd: 10.0,
+      currency: "USD",
+      reason: "Test drop 2",
+      fetchImpl: mockTgOkFetch,
+    });
+    assert.equal(drop2.isLow, true);
+    assert.equal(drop2.alerted, false);
+    assert.equal(tgCalls, 1);
+
+    // Recovery above threshold clears cooldown
+    const recover = await checkAndNotifyLowCanbosoBalance({
+      balanceUsd: 35.0,
+      currency: "USD",
+      fetchImpl: mockTgOkFetch,
+    });
+    assert.equal(recover.isLow, false);
+    assert.equal(recover.alerted, false);
+
+    // Next drop after recovery alerts again
+    const drop3 = await checkAndNotifyLowCanbosoBalance({
+      balanceUsd: 18.0,
+      currency: "USD",
+      reason: "Test drop 3",
+      fetchImpl: mockTgOkFetch,
+    });
+    assert.equal(drop3.isLow, true);
+    assert.equal(drop3.alerted, true);
+    assert.equal(tgCalls, 2);
+  } finally {
+    if (prevFeedRow) {
+      await db
+        .update(catalogFeedConfig)
+        .set({
+          lowBalanceThresholdCents: prevFeedRow.lowBalanceThresholdCents,
+          lastLowBalanceAlertAt: prevFeedRow.lastLowBalanceAlertAt,
+        })
+        .where(eq(catalogFeedConfig.id, "default"));
+    } else {
+      await db
+        .delete(catalogFeedConfig)
+        .where(eq(catalogFeedConfig.id, "default"));
+    }
+  }
+
+  // 11. Full Telegram Bot flow (webhook secret, unified identity, catalog, wallet checkout, slot crypto QR, admin gate)
+  const prevWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  const prevPaymentProvider = process.env.PAYMENT_PROVIDER;
+  process.env.TELEGRAM_WEBHOOK_SECRET = "test_webhook_secret_abcdef_123456";
+  process.env.PAYMENT_PROVIDER = "sandbox";
+
+  assert.equal(verifyTelegramWebhookSecret("test_webhook_secret_abcdef_123456"), true);
+  assert.equal(verifyTelegramWebhookSecret("wrong_secret"), false);
+  assert.equal(verifyTelegramWebhookSecret(null), false);
+
+  const botTestTgId = String(900000000 + Math.floor(Math.random() * 90000000));
+  const botAdminTgId = String(910000000 + Math.floor(Math.random() * 80000000));
+  process.env.ADMIN_TELEGRAM_IDS = botAdminTgId;
+
+  const botInstantProdId = `prod_bot_inst_${crypto.randomBytes(4).toString("hex")}`;
+  const botInstantCodeId = `code_bot_inst_${crypto.randomBytes(4).toString("hex")}`;
+  const botSlotProdId = `prod_bot_slot_${crypto.randomBytes(4).toString("hex")}`;
+  const botDbUser = await ensureTelegramUser({
+    id: Number(botTestTgId),
+    first_name: "Bot",
+    last_name: "Buyer",
+    username: "bot_buyer",
+    language_code: "en",
+  });
+  const botDbUserAgain = await ensureTelegramUser({
+    id: Number(botTestTgId),
+    first_name: "Bot",
+    last_name: "Buyer",
+    username: "bot_buyer",
+    language_code: "en",
+  });
+  assert.equal(botDbUser.id, botDbUserAgain.id);
+
+  await db
+    .update(user)
+    .set({ walletBalanceCents: 2000 })
+    .where(eq(user.id, botDbUser.id));
+
+  await db.insert(products).values([
+    {
+      id: botInstantProdId,
+      slug: `bot-steam-5-${Date.now()}`,
+      category: "gift_cards",
+      titleEn: "Bot Test Steam $5 Gift Card",
+      titlePt: "Bot Test Steam $5 Gift Card",
+      summaryEn: "Instant code",
+      summaryPt: "Codigo imediato",
+      descriptionEn: "Instant test card",
+      descriptionPt: "Instant test card",
+      region: "Global",
+      denomination: "$5",
+      priceCents: 550,
+      fulfillmentMode: "instant_code",
+      deliveryEstimateEn: "Instant",
+      deliveryEstimatePt: "Imediato",
+      active: true,
+    },
+    {
+      id: botSlotProdId,
+      slug: `canboso-bot-slot-${Date.now()}`,
+      category: "software_licenses",
+      titleEn: "Bot Test Canva Slot 1 Year",
+      titlePt: "Bot Test Canva Slot 1 Year",
+      summaryEn: "Invite slot",
+      summaryPt: "Slot de convite",
+      descriptionEn: "Invite slot test",
+      descriptionPt: "Invite slot test",
+      region: "Global",
+      denomination: "Standard",
+      priceCents: 400,
+      fulfillmentMode: "manual_queue",
+      deliveryEstimateEn: "5 min",
+      deliveryEstimatePt: "5 min",
+      active: true,
+      externalStock: 10,
+      supplierProvider: "canboso",
+      supplierProductId: "6ac2eac658fd0139bbf4682e",
+      supplierProductType: "slot",
+      supplierPriceCents: 278,
+      purchaseRequirements: { customerEmail: true, quantityFixed: 1 },
+    },
+  ]);
+
+  await db.insert(codeInventory).values({
+    id: botInstantCodeId,
+    productId: botInstantProdId,
+    codeValue: "STEAM-BOT-TEST-9999",
+    status: "available",
+  });
+
+  const capturedTgCalls: {
+    method: string;
+    bodyText?: string;
+    isPhoto?: boolean;
+  }[] = [];
+
+  const mockBotFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = String(input);
+    const method = urlStr.split("/").pop() ?? "";
+    const isPhoto = method === "sendPhoto";
+    const bodyText =
+      typeof init?.body === "string" ? init.body : undefined;
+    capturedTgCalls.push({ method, bodyText, isPhoto });
+
+    if (bodyText) {
+      const parsed = JSON.parse(bodyText) as {
+        reply_markup?: { inline_keyboard?: { callback_data?: string }[][] };
+      };
+      const rows = parsed.reply_markup?.inline_keyboard ?? [];
+      for (const row of rows) {
+        for (const btn of row) {
+          if (btn.callback_data) {
+            assert.ok(
+              Buffer.byteLength(btn.callback_data, "utf8") <= 64,
+              `callback_data exceeds 64 bytes: ${btn.callback_data}`
+            );
+          }
+        }
+      }
+    }
+
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        result:
+          method === "answerCallbackQuery"
+            ? true
+            : { message_id: 42, chat: { id: Number(botTestTgId), type: "private" }, date: 1 },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  }) as typeof fetch;
+
+  const mkMsgUpdate = (tgId: string, msgText: string) => ({
+    update_id: 1,
+    message: {
+      message_id: 10,
+      chat: { id: Number(tgId), type: "private" as const },
+      date: Math.floor(Date.now() / 1000),
+      from: {
+        id: Number(tgId),
+        first_name: "Bot",
+        last_name: "Buyer",
+        username: "bot_buyer",
+        language_code: "en",
+      },
+      text: msgText,
+    },
+  });
+
+  const mkCbUpdate = (tgId: string, cbData: string) => ({
+    update_id: 2,
+    callback_query: {
+      id: `cbq_${Date.now()}`,
+      from: {
+        id: Number(tgId),
+        first_name: "Bot",
+        last_name: "Buyer",
+        username: "bot_buyer",
+        language_code: "en",
+      },
+      message: {
+        message_id: 42,
+        chat: { id: Number(tgId), type: "private" as const },
+        date: Math.floor(Date.now() / 1000),
+      },
+      data: cbData,
+    },
+  });
+
+  try {
+    // /start + browse shop + product detail
+    await handleTelegramUpdate(mkMsgUpdate(botTestTgId, "/start"), {
+      fetchImpl: mockBotFetch,
+    });
+    assert.ok(
+      capturedTgCalls.some((c) => c.method === "sendMessage" && c.bodyText?.includes("GrenShop")),
+      "/start must send welcome message"
+    );
+
+    capturedTgCalls.length = 0;
+    await handleTelegramUpdate(mkCbUpdate(botTestTgId, "m:shop"), {
+      fetchImpl: mockBotFetch,
+    });
+    assert.ok(
+      capturedTgCalls.some((c) => c.method === "editMessageText" && c.bodyText?.includes("Gift Cards")),
+      "m:shop must render collections"
+    );
+
+    capturedTgCalls.length = 0;
+    await handleTelegramUpdate(mkCbUpdate(botTestTgId, `p:${botInstantProdId}`), {
+      fetchImpl: mockBotFetch,
+    });
+    assert.ok(
+      capturedTgCalls.some(
+        (c) =>
+          c.method === "editMessageText" &&
+          c.bodyText?.includes("Bot Test Steam $5 Gift Card") &&
+          c.bodyText?.includes("5.50 USDT")
+      ),
+      "p:<id> must show exact product price"
+    );
+
+    // Wallet checkout for local instant product
+    await handleTelegramUpdate(mkCbUpdate(botTestTgId, `b:${botInstantProdId}`), {
+      fetchImpl: mockBotFetch,
+    });
+    await handleTelegramUpdate(mkCbUpdate(botTestTgId, "bq:1"), {
+      fetchImpl: mockBotFetch,
+    });
+    capturedTgCalls.length = 0;
+    await handleTelegramUpdate(mkCbUpdate(botTestTgId, "bp:wlt"), {
+      fetchImpl: mockBotFetch,
+    });
+    assert.ok(
+      capturedTgCalls.some(
+        (c) =>
+          c.method === "editMessageText" &&
+          c.bodyText?.includes("STEAM-BOT-TEST-9999")
+      ),
+      "Wallet purchase must deliver instant code in <pre>"
+    );
+    assert.equal(await getUserWalletBalance(botDbUser.id), 1450);
+
+    // Canboso slot checkout via crypto QR photo
+    await handleTelegramUpdate(mkCbUpdate(botTestTgId, `b:${botSlotProdId}`), {
+      fetchImpl: mockBotFetch,
+    });
+    await handleTelegramUpdate(mkMsgUpdate(botTestTgId, "slot.target@example.com"), {
+      fetchImpl: mockBotFetch,
+    });
+    capturedTgCalls.length = 0;
+    await handleTelegramUpdate(mkCbUpdate(botTestTgId, "bp:net:BEP20"), {
+      fetchImpl: mockBotFetch,
+    });
+    assert.ok(
+      capturedTgCalls.some((c) => c.method === "sendPhoto" && c.isPhoto),
+      "Crypto checkout must send QR PNG via sendPhoto"
+    );
+
+    const slotOrders = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.productId, botSlotProdId));
+    assert.equal(slotOrders.length, 1);
+    assert.equal(slotOrders[0]?.supplierInputs?.customerEmail, "slot.target@example.com");
+    assert.equal(slotOrders[0]?.network, "BEP20");
+
+    // Admin gate: non-admin denied, admin allowed
+    capturedTgCalls.length = 0;
+    await handleTelegramUpdate(mkMsgUpdate(botTestTgId, "/admin"), {
+      fetchImpl: mockBotFetch,
+    });
+    assert.ok(
+      capturedTgCalls.some((c) => c.bodyText?.includes("Admin access required")),
+      "Non-admin /admin must be denied"
+    );
+
+    capturedTgCalls.length = 0;
+    await handleTelegramUpdate(mkMsgUpdate(botAdminTgId, "/admin"), {
+      fetchImpl: mockBotFetch,
+    });
+    assert.ok(
+      capturedTgCalls.some((c) => c.bodyText?.includes("GrenShop Admin Panel")),
+      "Admin /admin must render panel"
+    );
+  } finally {
+    if (prevWebhookSecret !== undefined) {
+      process.env.TELEGRAM_WEBHOOK_SECRET = prevWebhookSecret;
+    } else {
+      delete process.env.TELEGRAM_WEBHOOK_SECRET;
+    }
+    if (prevPaymentProvider !== undefined) {
+      process.env.PAYMENT_PROVIDER = prevPaymentProvider;
+    } else {
+      delete process.env.PAYMENT_PROVIDER;
+    }
+
+    const botCreatedOrders = await db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(inArray(orders.productId, [botInstantProdId, botSlotProdId]));
+    const botOrderIds = botCreatedOrders.map((o) => o.id);
+    if (botOrderIds.length > 0) {
+      await db.delete(paymentEvents).where(inArray(paymentEvents.orderId, botOrderIds));
+      await db.delete(walletTransactions).where(inArray(walletTransactions.orderId, botOrderIds));
+      await db.delete(orders).where(inArray(orders.id, botOrderIds));
+    }
+    await db.delete(codeInventory).where(eq(codeInventory.id, botInstantCodeId));
+    await db.delete(products).where(inArray(products.id, [botInstantProdId, botSlotProdId]));
+    await db
+      .delete(telegramBotSessions)
+      .where(inArray(telegramBotSessions.telegramId, [botTestTgId, botAdminTgId]));
+    await db.delete(user).where(inArray(user.telegramId, [botTestTgId, botAdminTgId]));
+  }
+
+  console.log(
+    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata, wallet, Canboso integration, Telegram alerts & bot)."
+  );
+  } finally {
+    if (prevTelegramBotToken !== undefined) {
+      process.env.TELEGRAM_BOT_TOKEN = prevTelegramBotToken;
+    } else {
+      delete process.env.TELEGRAM_BOT_TOKEN;
+    }
+    if (prevAdminTelegramIds !== undefined) {
+      process.env.ADMIN_TELEGRAM_IDS = prevAdminTelegramIds;
+    } else {
+      delete process.env.ADMIN_TELEGRAM_IDS;
+    }
+    if (prevDisableBgSync !== undefined) {
+      process.env.DISABLE_BACKGROUND_CATALOG_SYNC = prevDisableBgSync;
+    } else {
+      delete process.env.DISABLE_BACKGROUND_CATALOG_SYNC;
+    }
+  }
 }
 
 runTests()

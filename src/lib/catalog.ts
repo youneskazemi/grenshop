@@ -3,8 +3,10 @@ import { db } from "@/db";
 import {
   codeInventory,
   products,
+  type CanbosoProductType,
   type FulfillmentMode,
   type ProductCategory,
+  type SupplierPurchaseRequirements,
 } from "@/db/schema";
 import { triggerBackgroundCatalogSyncIfStale } from "@/lib/catalog-sync";
 import { classifyProduct } from "@/lib/product-catalog-meta";
@@ -30,6 +32,12 @@ export interface ProductWithStock {
   imageUrl: string | null;
   supplierSold: number | null;
   availableStock: number | null;
+  supplierProvider: string | null;
+  supplierProductId: string | null;
+  supplierProductType: CanbosoProductType | null;
+  supplierPriceCents: number | null;
+  priceLocked: boolean;
+  purchaseRequirements: SupplierPurchaseRequirements | null;
 }
 
 export async function listProductsWithStock(filters?: {
@@ -90,6 +98,12 @@ export async function listProductsWithStock(filters?: {
       imageUrl: products.imageUrl,
       supplierSold: products.supplierSold,
       externalStock: products.externalStock,
+      supplierProvider: products.supplierProvider,
+      supplierProductId: products.supplierProductId,
+      supplierProductType: products.supplierProductType,
+      supplierPriceCents: products.supplierPriceCents,
+      priceLocked: products.priceLocked,
+      purchaseRequirements: products.purchaseRequirements,
       availableCount: sql<number>`coalesce(sum(case when ${codeInventory.status} = 'available' then 1 else 0 end), 0)::int`,
     })
     .from(products)
@@ -101,7 +115,11 @@ export async function listProductsWithStock(filters?: {
   return rows.map(({ availableCount, externalStock, ...rest }) => ({
     ...rest,
     availableStock:
-      rest.fulfillmentMode === "instant_code" ? availableCount : externalStock,
+      rest.supplierProvider === "canboso"
+        ? externalStock
+        : rest.fulfillmentMode === "instant_code"
+          ? availableCount
+          : externalStock,
   }));
 }
 
@@ -131,6 +149,12 @@ export async function getProductBySlugWithStock(
       imageUrl: products.imageUrl,
       supplierSold: products.supplierSold,
       externalStock: products.externalStock,
+      supplierProvider: products.supplierProvider,
+      supplierProductId: products.supplierProductId,
+      supplierProductType: products.supplierProductType,
+      supplierPriceCents: products.supplierPriceCents,
+      priceLocked: products.priceLocked,
+      purchaseRequirements: products.purchaseRequirements,
       availableCount: sql<number>`coalesce(sum(case when ${codeInventory.status} = 'available' then 1 else 0 end), 0)::int`,
     })
     .from(products)
@@ -144,7 +168,64 @@ export async function getProductBySlugWithStock(
   return {
     ...rest,
     availableStock:
-      rest.fulfillmentMode === "instant_code" ? availableCount : externalStock,
+      rest.supplierProvider === "canboso"
+        ? externalStock
+        : rest.fulfillmentMode === "instant_code"
+          ? availableCount
+          : externalStock,
+  };
+}
+
+export async function getProductByIdWithStock(
+  id: string
+): Promise<ProductWithStock | null> {
+  void triggerBackgroundCatalogSyncIfStale();
+  const [row] = await db
+    .select({
+      id: products.id,
+      slug: products.slug,
+      category: products.category,
+      titleEn: products.titleEn,
+      titlePt: products.titlePt,
+      summaryEn: products.summaryEn,
+      summaryPt: products.summaryPt,
+      descriptionEn: products.descriptionEn,
+      descriptionPt: products.descriptionPt,
+      region: products.region,
+      denomination: products.denomination,
+      priceCents: products.priceCents,
+      fulfillmentMode: products.fulfillmentMode,
+      deliveryEstimateEn: products.deliveryEstimateEn,
+      deliveryEstimatePt: products.deliveryEstimatePt,
+      active: products.active,
+      featured: products.featured,
+      imageUrl: products.imageUrl,
+      supplierSold: products.supplierSold,
+      externalStock: products.externalStock,
+      supplierProvider: products.supplierProvider,
+      supplierProductId: products.supplierProductId,
+      supplierProductType: products.supplierProductType,
+      supplierPriceCents: products.supplierPriceCents,
+      priceLocked: products.priceLocked,
+      purchaseRequirements: products.purchaseRequirements,
+      availableCount: sql<number>`coalesce(sum(case when ${codeInventory.status} = 'available' then 1 else 0 end), 0)::int`,
+    })
+    .from(products)
+    .leftJoin(codeInventory, eq(codeInventory.productId, products.id))
+    .where(and(eq(products.id, id), eq(products.active, true)))
+    .groupBy(products.id)
+    .limit(1);
+
+  if (!row) return null;
+  const { availableCount, externalStock, ...rest } = row;
+  return {
+    ...rest,
+    availableStock:
+      rest.supplierProvider === "canboso"
+        ? externalStock
+        : rest.fulfillmentMode === "instant_code"
+          ? availableCount
+          : externalStock,
   };
 }
 

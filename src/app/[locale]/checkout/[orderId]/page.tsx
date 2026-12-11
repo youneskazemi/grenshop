@@ -74,6 +74,10 @@ export default async function CheckoutPage({
           paymentStatus: row.order.paymentStatus,
           fulfillmentStatus: row.order.fulfillmentStatus,
           deliveredPayload: canRevealPayload ? row.order.deliveredPayload : null,
+          supplierProvider: row.order.supplierProvider,
+          supplierOrderCode: row.order.supplierOrderCode,
+          supplierOrderStatus: row.order.supplierOrderStatus,
+          supplierInputs: canRevealPayload ? row.order.supplierInputs : null,
           expiresAt: row.order.expiresAt.toISOString(),
         }}
         product={row.product}

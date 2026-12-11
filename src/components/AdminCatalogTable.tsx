@@ -4,7 +4,12 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { MagnifyingGlass, Sparkle, X } from "@phosphor-icons/react";
 import { useTranslations } from "next-intl";
 import { BrandMark } from "@/components/BrandMark";
-import type { FulfillmentMode, ProductCategory } from "@/db/schema";
+import type {
+  CanbosoProductType,
+  FulfillmentMode,
+  ProductCategory,
+  SupplierPurchaseRequirements,
+} from "@/db/schema";
 import type { PriceActionSchema } from "@/lib/admin-catalog";
 import { formatPriceUsdt } from "@/lib/format";
 import {
@@ -25,6 +30,11 @@ export interface AdminCatalogRow {
   featured: boolean;
   imageUrl: string | null;
   externalStock: number | null;
+  supplierProvider?: string | null;
+  supplierProductType?: CanbosoProductType | null;
+  supplierPriceCents?: number | null;
+  priceLocked?: boolean;
+  purchaseRequirements?: SupplierPurchaseRequirements | null;
 }
 
 type StatusFilter = "all" | "active" | "hidden";
@@ -285,6 +295,7 @@ export function AdminCatalogTable({
     category?: ProductCategory;
     fulfillmentMode?: FulfillmentMode;
     priceAction?: z.infer<typeof PriceActionSchema>;
+    priceLocked?: boolean;
     imageUrl?: string | null;
   }) => {
     if (selectedIds.size === 0) return;
@@ -590,6 +601,14 @@ export function AdminCatalogTable({
               >
                 {t("bulkHideSelected", { count: selectedIds.size })}
               </button>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => submitBulkPatch({ priceLocked: false })}
+                className="min-h-11 px-3.5 rounded-lg border border-[var(--border)] hover:border-[#8B5CF6] text-xs font-semibold text-[var(--ink)] cursor-pointer disabled:opacity-50"
+              >
+                {t("canbosoUnlockPricesButton")}
+              </button>
             </div>
           </div>
 
@@ -848,6 +867,11 @@ export function AdminCatalogTable({
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <span>{item.titleEn}</span>
+                            {item.supplierProductType && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--surface-subtle)] border border-[var(--border)] text-[var(--ink-muted)] font-mono-code text-[11px] font-semibold">
+                                {item.supplierProductType}
+                              </span>
+                            )}
                             {item.featured && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#8B5CF6]/15 text-[var(--violet-ink)] text-[11px] font-semibold">
                                 <Sparkle
@@ -880,7 +904,31 @@ export function AdminCatalogTable({
                       {formatCategory(item.category)}
                     </td>
                     <td className="px-4 py-3 tabular-nums font-semibold">
-                      {formatPriceUsdt(item.priceCents)}
+                      <div>{formatPriceUsdt(item.priceCents)}</div>
+                      {item.supplierPriceCents !== null &&
+                        item.supplierPriceCents !== undefined && (
+                          <div className="text-[11px] font-normal text-[var(--ink-muted)] mt-0.5">
+                            {t("canbosoSupplierCost")}:{" "}
+                            {formatPriceUsdt(item.supplierPriceCents)} ·{" "}
+                            {t("canbosoProfit")}:{" "}
+                            <span
+                              className={
+                                item.priceCents - item.supplierPriceCents > 0
+                                  ? "text-[var(--mint-ink)] font-medium"
+                                  : "text-[var(--danger)] font-medium"
+                              }
+                            >
+                              {formatPriceUsdt(
+                                item.priceCents - item.supplierPriceCents
+                              )}
+                            </span>
+                          </div>
+                        )}
+                      {item.priceLocked && (
+                        <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-[#8B5CF6]/15 text-[var(--violet-ink)] text-[10px] font-semibold">
+                          {t("canbosoPriceLockedBadge")}
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3 tabular-nums text-[var(--ink-muted)]">
                       {item.externalStock !== null ? item.externalStock : "-"}

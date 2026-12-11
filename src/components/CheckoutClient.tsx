@@ -15,6 +15,7 @@ import type {
   FulfillmentStatus,
   OrderNetwork,
   OrderPaymentProvider,
+  OrderSupplierInputs,
   PaymentStatus,
 } from "@/db/schema";
 import { NetworkIcon } from "@/components/NetworkIcon";
@@ -32,6 +33,10 @@ interface CheckoutOrderData {
   paymentStatus: PaymentStatus;
   fulfillmentStatus: FulfillmentStatus;
   deliveredPayload: string | null;
+  supplierProvider?: string | null;
+  supplierOrderCode?: string | null;
+  supplierOrderStatus?: string | null;
+  supplierInputs?: OrderSupplierInputs | null;
   expiresAt: string;
 }
 
@@ -233,7 +238,44 @@ export function CheckoutClient({
 
         {order.fulfillmentStatus === "manual_pending" && (
           <div className="rounded-xl border border-[#2DD4BF] bg-[var(--mint-bg)] p-4 text-sm font-medium text-[var(--mint-ink)]">
-            {t("manualPendingNote")}
+            {order.supplierProvider === "canboso" && order.supplierOrderCode
+              ? t("supplierWaitingNote", { orderCode: order.supplierOrderCode })
+              : order.supplierProvider === "canboso"
+                ? t("supplierProcessingNote")
+                : t("manualPendingNote")}
+          </div>
+        )}
+
+        {order.supplierInputs && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-1.5 text-xs">
+            <div className="font-semibold text-[var(--ink)]">
+              {t("supplierInputsTitle")}
+            </div>
+            {order.supplierInputs.customerEmail && (
+              <div className="text-[var(--ink-muted)]">
+                {t("supplierTargetEmail")}:{" "}
+                <span className="font-mono-code text-[var(--ink)]">
+                  {order.supplierInputs.customerEmail}
+                </span>
+              </div>
+            )}
+            {order.supplierInputs.slotMonths && (
+              <div className="text-[var(--ink-muted)]">
+                {t("supplierDuration")}:{" "}
+                <span className="font-semibold text-[var(--ink)]">
+                  {order.supplierInputs.slotMonths} mo
+                </span>
+              </div>
+            )}
+            {order.supplierInputs.customerAccounts &&
+              order.supplierInputs.customerAccounts.length > 0 && (
+                <div className="text-[var(--ink-muted)]">
+                  {t("supplierUpgradeAccounts")}:{" "}
+                  <span className="font-mono-code text-[var(--ink)]">
+                    {order.supplierInputs.customerAccounts.join(", ")}
+                  </span>
+                </div>
+              )}
           </div>
         )}
 

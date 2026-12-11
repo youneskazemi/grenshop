@@ -4,7 +4,12 @@ import { useState, type FormEvent } from "react";
 import { Wallet } from "@phosphor-icons/react";
 import { useTranslations } from "next-intl";
 import { Link, useRouter } from "@/i18n/navigation";
-import type { UsdtNetwork } from "@/db/schema";
+import type {
+  CanbosoProductType,
+  OrderSupplierInputs,
+  SupplierPurchaseRequirements,
+  UsdtNetwork,
+} from "@/db/schema";
 import { formatPriceUsdt } from "@/lib/format";
 import { NetworkIcon } from "@/components/NetworkIcon";
 
@@ -15,6 +20,10 @@ interface ProductCheckoutFormProps {
   availableStock: number | null;
   defaultEmail?: string;
   walletBalanceCents?: number | null;
+  supplierProvider?: string | null;
+  supplierProductId?: string | null;
+  supplierProductType?: CanbosoProductType | null;
+  purchaseRequirements?: SupplierPurchaseRequirements | null;
 }
 
 const NETWORK_OPTIONS: { id: UsdtNetwork; label: string; hint: string }[] = [
@@ -27,18 +36,50 @@ const NETWORK_OPTIONS: { id: UsdtNetwork; label: string; hint: string }[] = [
 export function ProductCheckoutForm({
   productId,
   unitPriceCents,
-  fulfillmentMode,
+  fulfillmentMode: _fulfillmentMode,
   availableStock,
   defaultEmail = "",
   walletBalanceCents = null,
+  supplierProvider = null,
+  supplierProductId = null,
+  supplierProductType = null,
+  purchaseRequirements = null,
 }: ProductCheckoutFormProps) {
   const t = useTranslations("product");
   const router = useRouter();
 
+  const isCanboso = supplierProvider === "canboso";
+  const req = purchaseRequirements ?? {};
+  const fixedQuantity = isCanboso
+    ? (req.quantityFixed ?? (supplierProductType === "slot" ? 1 : undefined))
+    : undefined;
+  const needsTargetEmail =
+    isCanboso && Boolean(req.customerEmail || supplierProductType === "slot");
+  const needsSlotMonths =
+    isCanboso &&
+    Boolean(req.slotMonths || supplierProductId === "slot_chatgpt_business");
+  const allowedMonths =
+    req.allowedMonths && req.allowedMonths.length > 0
+      ? req.allowedMonths
+      : [1, 3, 6, 12];
+  const needsUpgradeAccounts =
+    isCanboso &&
+    Boolean(
+      req.customerAccounts || supplierProductType === "upgrade_account"
+    );
+
   const [email, setEmail] = useState(defaultEmail);
-  const [quantity, setQuantity] = useState(1);
+  const [targetEmail, setTargetEmail] = useState(defaultEmail);
+  const [targetEmailDirty, setTargetEmailDirty] = useState(false);
+  const [slotMonths, setSlotMonths] = useState<number>(allowedMonths[0] ?? 1);
+  const [quantity, setQuantity] = useState(fixedQuantity ?? 1);
+  const [upgradeAccounts, setUpgradeAccounts] = useState<string[]>([""]);
+
+  const effectiveMultiplier = needsSlotMonths ? slotMonths : 1;
+  const initialTotalCents = unitPriceCents * (fixedQuantity ?? 1) * effectiveMultiplier;
+
   const [paymentMethod, setPaymentMethod] = useState<"crypto" | "wallet">(
-    walletBalanceCents !== null && walletBalanceCents >= unitPriceCents
+    walletBalanceCents !== null && walletBalanceCents >= initialTotalCents
       ? "wallet"
       : "crypto"
   );
@@ -47,17 +88,34 @@ export function ProductCheckoutForm({
   const [error, setError] = useState<string | null>(null);
 
   const hasFiniteStock = availableStock !== null;
-  const maxQty = hasFiniteStock
-    ? Math.max(0, Math.min(10, availableStock))
-    : 10;
-  const outOfStock = hasFiniteStock && maxQty === 0;
-  const totalCents = unitPriceCents * quantity;
+  const maxQty = fixedQuantity
+    ? hasFiniteStock
+      ? Math.min(fixedQuantity, Math.max(0, availableStock))
+      : fixedQuantity
+    : hasFiniteStock
+      ? Math.max(0, Math.min(10, availableStock))
+      : 10;
+  const outOfStock = hasFiniteStock && availableStock <= 0;
+  const effectiveQty = fixedQuantity ?? quantity;
+  const totalCents = unitPriceCents * effectiveQty * effectiveMultiplier;
   const hasWallet = walletBalanceCents !== null;
   const walletShortfallCents = hasWallet
     ? Math.max(0, totalCents - walletBalanceCents)
     : 0;
   const walletInsufficient =
     paymentMethod === "wallet" && walletShortfallCents > 0;
+
+  const syncQuantity = (nextQty: number) => {
+    const clamped = fixedQuantity ?? Math.min(Math.max(1, maxQty), Math.max(1, nextQty));
+    setQuantity(clamped);
+    if (needsUpgradeAccounts) {
+      setUpgradeAccounts((prev) => {
+        const next = prev.slice(0, clamped);
+        while (next.length < clamped) next.push("");
+        return next;
+      });
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -67,6 +125,37 @@ export function ProductCheckoutForm({
     if (!trimmedEmail || !trimmedEmail.includes("@")) {
       setError(t("errorMissingEmail"));
       return;
+    }
+
+    const supplierInputs: OrderSupplierInputs = {};
+    if (needsTargetEmail) {
+      const target = targetEmail.trim();
+      if (!target || !target.includes("@")) {
+        setError(t("errorMissingTargetEmail"));
+        return;
+      }
+      supplierInputs.customerEmail = target;
+    }
+
+    if (needsSlotMonths) {
+      supplierInputs.slotMonths = slotMonths;
+    }
+
+    if (needsUpgradeAccounts) {
+      const cleaned = upgradeAccounts
+        .slice(0, effectiveQty)
+        .map((a) => a.trim())
+        .filter(Boolean);
+      if (cleaned.length !== effectiveQty) {
+        setError(t("errorMissingUpgradeAccounts", { count: effectiveQty }));
+        return;
+      }
+      const unique = new Set(cleaned.map((a) => a.toLowerCase()));
+      if (unique.size !== cleaned.length) {
+        setError(t("errorDuplicateUpgradeAccounts"));
+        return;
+      }
+      supplierInputs.customerAccounts = cleaned;
     }
 
     setSubmitting(true);
@@ -81,10 +170,11 @@ export function ProductCheckoutForm({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           productId,
-          quantity,
+          quantity: effectiveQty,
           paymentMethod,
           ...(paymentMethod === "crypto" ? { network } : {}),
           customerEmail: trimmedEmail,
+          ...(Object.keys(supplierInputs).length > 0 ? { supplierInputs } : {}),
           idempotencyKey,
         }),
       });
@@ -131,56 +221,162 @@ export function ProductCheckoutForm({
           type="email"
           required
           value={email}
-          onChange={(e) => setEmail(e.target.value)}
+          onChange={(e) => {
+            const nextVal = e.target.value;
+            setEmail(nextVal);
+            if (needsTargetEmail && !targetEmailDirty) {
+              setTargetEmail(nextVal);
+            }
+          }}
           placeholder={t("emailPlaceholder")}
           className="w-full min-h-11 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-sm text-[var(--ink)]"
         />
         <p className="text-xs text-[var(--ink-muted)]">{t("emailHelp")}</p>
       </div>
 
-      <div className="space-y-1.5">
-        <label
-          htmlFor="checkout-quantity"
-          className="block text-sm font-semibold text-[var(--ink)]"
-        >
-          {t("quantityLabel")}
-        </label>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={outOfStock || quantity <= 1}
-            onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-            aria-label="Decrease quantity"
-            className="min-h-11 min-w-11 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-bold text-[var(--ink)] disabled:opacity-40 cursor-pointer"
+      {needsTargetEmail && (
+        <div className="space-y-1.5">
+          <label
+            htmlFor="checkout-target-email"
+            className="block text-sm font-semibold text-[var(--ink)]"
           >
-            -
-          </button>
+            {t("targetEmailLabel")}
+          </label>
           <input
-            id="checkout-quantity"
-            type="number"
-            min={1}
-            max={Math.max(1, maxQty)}
-            value={quantity}
-            disabled={outOfStock}
+            id="checkout-target-email"
+            type="email"
+            required
+            value={targetEmail}
             onChange={(e) => {
-              const val = parseInt(e.target.value, 10);
-              if (!Number.isNaN(val)) {
-                setQuantity(Math.min(Math.max(1, maxQty), Math.max(1, val)));
-              }
+              setTargetEmailDirty(true);
+              setTargetEmail(e.target.value);
             }}
-            className="w-20 min-h-11 text-center rounded-lg border border-[var(--border)] bg-[var(--bg)] text-sm font-semibold tabular-nums text-[var(--ink)]"
+            placeholder={t("emailPlaceholder")}
+            className="w-full min-h-11 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-sm text-[var(--ink)]"
           />
-          <button
-            type="button"
-            disabled={outOfStock || quantity >= maxQty}
-            onClick={() => setQuantity((q) => Math.min(maxQty, q + 1))}
-            aria-label="Increase quantity"
-            className="min-h-11 min-w-11 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-bold text-[var(--ink)] disabled:opacity-40 cursor-pointer"
-          >
-            +
-          </button>
+          <p className="text-xs text-[var(--ink-muted)]">
+            {t("targetEmailHelp")}
+          </p>
         </div>
-      </div>
+      )}
+
+      {needsSlotMonths && (
+        <fieldset className="space-y-2">
+          <legend className="text-sm font-semibold text-[var(--ink)]">
+            {t("slotMonthsLabel")}
+          </legend>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {allowedMonths.map((months) => {
+              const selected = slotMonths === months;
+              return (
+                <button
+                  key={months}
+                  type="button"
+                  onClick={() => setSlotMonths(months)}
+                  className={`min-h-11 px-3 rounded-lg border text-sm font-semibold cursor-pointer transition-colors ${
+                    selected
+                      ? "border-[#7C3AED] bg-[#7C3AED]/10 text-[var(--ink)]"
+                      : "border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[#8B5CF6]"
+                  }`}
+                >
+                  {t("slotMonthOption", { months })}
+                </button>
+              );
+            })}
+          </div>
+        </fieldset>
+      )}
+
+      {fixedQuantity !== undefined ? (
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-xs font-medium text-[var(--ink-muted)]">
+          {t("quantityFixedHint", { count: fixedQuantity })}
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          <label
+            htmlFor="checkout-quantity"
+            className="block text-sm font-semibold text-[var(--ink)]"
+          >
+            {t("quantityLabel")}
+          </label>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={outOfStock || quantity <= 1}
+              onClick={() => syncQuantity(quantity - 1)}
+              aria-label="Decrease quantity"
+              className="min-h-11 min-w-11 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-bold text-[var(--ink)] disabled:opacity-40 cursor-pointer"
+            >
+              -
+            </button>
+            <input
+              id="checkout-quantity"
+              type="number"
+              min={1}
+              max={Math.max(1, maxQty)}
+              value={quantity}
+              disabled={outOfStock}
+              onChange={(e) => {
+                const val = parseInt(e.target.value, 10);
+                if (!Number.isNaN(val)) {
+                  syncQuantity(val);
+                }
+              }}
+              className="w-20 min-h-11 text-center rounded-lg border border-[var(--border)] bg-[var(--bg)] text-sm font-semibold tabular-nums text-[var(--ink)]"
+            />
+            <button
+              type="button"
+              disabled={outOfStock || quantity >= maxQty}
+              onClick={() => syncQuantity(quantity + 1)}
+              aria-label="Increase quantity"
+              className="min-h-11 min-w-11 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-bold text-[var(--ink)] disabled:opacity-40 cursor-pointer"
+            >
+              +
+            </button>
+          </div>
+        </div>
+      )}
+
+      {needsUpgradeAccounts && (
+        <div className="space-y-2.5">
+          <div className="text-sm font-semibold text-[var(--ink)]">
+            {t("upgradeAccountsLabel", { count: effectiveQty })}
+          </div>
+          <div className="space-y-2">
+            {Array.from({ length: effectiveQty }, (_, idx) => (
+              <div key={idx} className="space-y-1">
+                <label
+                  htmlFor={`upgrade-account-${idx}`}
+                  className="block text-xs font-medium text-[var(--ink-muted)]"
+                >
+                  {t("upgradeAccountItemLabel", { index: idx + 1 })}
+                </label>
+                <input
+                  id={`upgrade-account-${idx}`}
+                  type="text"
+                  required
+                  maxLength={500}
+                  value={upgradeAccounts[idx] ?? ""}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setUpgradeAccounts((prev) => {
+                      const next = [...prev];
+                      while (next.length < effectiveQty) next.push("");
+                      next[idx] = val;
+                      return next;
+                    });
+                  }}
+                  placeholder={t("upgradeAccountPlaceholder")}
+                  className="w-full min-h-11 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-sm text-[var(--ink)]"
+                />
+              </div>
+            ))}
+          </div>
+          <p className="text-xs text-[var(--ink-muted)]">
+            {t("upgradeAccountsHelp", { count: effectiveQty })}
+          </p>
+        </div>
+      )}
 
       {hasWallet && (
         <fieldset className="space-y-2">

@@ -69,6 +69,7 @@ export default async function AdminPage({
         slug: products.slug,
         titleEn: products.titleEn,
         fulfillmentMode: products.fulfillmentMode,
+        supplierProvider: products.supplierProvider,
         priceCents: products.priceCents,
         availableCount: sql<number>`coalesce(sum(case when ${codeInventory.status} = 'available' then 1 else 0 end), 0)::int`,
         deliveredCount: sql<number>`coalesce(sum(case when ${codeInventory.status} = 'delivered' then 1 else 0 end), 0)::int`,
@@ -90,6 +91,11 @@ export default async function AdminPage({
         featured: products.featured,
         imageUrl: products.imageUrl,
         externalStock: products.externalStock,
+        supplierProvider: products.supplierProvider,
+        supplierProductType: products.supplierProductType,
+        supplierPriceCents: products.supplierPriceCents,
+        priceLocked: products.priceLocked,
+        purchaseRequirements: products.purchaseRequirements,
       })
       .from(products)
       .orderBy(desc(products.active), asc(products.titleEn)),
@@ -147,6 +153,13 @@ export default async function AdminPage({
           paymentStatus: r.order.paymentStatus,
           fulfillmentStatus: r.order.fulfillmentStatus,
           deliveredPayload: r.order.deliveredPayload,
+          supplierProvider: r.order.supplierProvider,
+          supplierOrderCode: r.order.supplierOrderCode,
+          supplierOrderStatus: r.order.supplierOrderStatus,
+          supplierFulfillmentStatus: r.order.supplierFulfillmentStatus,
+          supplierCostCents: r.order.supplierCostCents,
+          supplierError: r.order.supplierError,
+          supplierInputs: r.order.supplierInputs,
         }))}
         initialInventory={inventoryRows}
         initialCatalog={catalogRows}

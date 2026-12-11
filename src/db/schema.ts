@@ -81,6 +81,22 @@ export type ProductCategory =
 
 export type FulfillmentMode = "instant_code" | "manual_queue";
 
+export type CanbosoProductType = "account" | "slot" | "upgrade_account";
+
+export interface SupplierPurchaseRequirements {
+  customerEmail?: boolean;
+  customerAccounts?: boolean;
+  slotMonths?: boolean;
+  quantityFixed?: number;
+  allowedMonths?: number[];
+}
+
+export interface OrderSupplierInputs {
+  customerEmail?: string;
+  slotMonths?: number;
+  customerAccounts?: string[];
+}
+
 export const products = pgTable("products", {
   id: text("id").primaryKey(),
   slug: text("slug").notNull().unique(),
@@ -103,6 +119,12 @@ export const products = pgTable("products", {
   supplierSold: integer("supplier_sold"),
   externalStock: integer("external_stock"),
   stockSyncedAt: timestamp("stock_synced_at"),
+  supplierProvider: text("supplier_provider"),
+  supplierProductId: text("supplier_product_id"),
+  supplierProductType: text("supplier_product_type").$type<CanbosoProductType>(),
+  supplierPriceCents: integer("supplier_price_cents"),
+  priceLocked: boolean("price_locked").notNull().default(false),
+  purchaseRequirements: jsonb("purchase_requirements").$type<SupplierPurchaseRequirements | null>(),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
@@ -161,6 +183,13 @@ export const orders = pgTable(
       .notNull()
       .default("unfulfilled"),
     deliveredPayload: text("delivered_payload"),
+    supplierInputs: jsonb("supplier_inputs").$type<OrderSupplierInputs | null>(),
+    supplierProvider: text("supplier_provider"),
+    supplierOrderCode: text("supplier_order_code"),
+    supplierOrderStatus: text("supplier_order_status"),
+    supplierFulfillmentStatus: text("supplier_fulfillment_status"),
+    supplierCostCents: integer("supplier_cost_cents"),
+    supplierError: text("supplier_error"),
     idempotencyKey: text("idempotency_key").notNull().unique(),
     expiresAt: timestamp("expires_at").notNull(),
     paidAt: timestamp("paid_at"),
@@ -220,6 +249,14 @@ export const catalogFeedConfig = pgTable("catalog_feed_config", {
   feedUrl: text("feed_url").notNull(),
   authHeaderName: text("auth_header_name"),
   authHeaderValue: text("auth_header_value"),
+  canbosoApiKey: text("canboso_api_key"),
+  markupPercent: integer("markup_percent").notNull().default(35),
+  minProfitCents: integer("min_profit_cents").notNull().default(50),
+  autoFulfillCanboso: boolean("auto_fulfill_canboso").notNull().default(true),
+  lowBalanceThresholdCents: integer("low_balance_threshold_cents")
+    .notNull()
+    .default(2000),
+  lastLowBalanceAlertAt: timestamp("last_low_balance_alert_at"),
   replaceExisting: boolean("replace_existing").notNull().default(false),
   syncIntervalSeconds: integer("sync_interval_seconds").notNull().default(120),
   liveCheckoutCheck: boolean("live_checkout_check").notNull().default(true),
@@ -290,3 +327,28 @@ export const walletTransactions = pgTable(
     index("wallet_transactions_order_id_idx").on(table.orderId),
   ]
 );
+
+export interface TelegramBotSessionState {
+  productId?: string;
+  quantity?: number;
+  slotMonths?: number;
+  targetEmail?: string;
+  customerAccounts?: string[];
+  topupAmountCents?: number;
+  collection?: string;
+  brand?: string;
+  page?: number;
+  searchQuery?: string;
+}
+
+export const telegramBotSessions = pgTable("telegram_bot_sessions", {
+  telegramId: text("telegram_id").primaryKey(),
+  locale: text("locale").$type<"en" | "pt-BR">().notNull().default("en"),
+  contactEmail: text("contact_email"),
+  step: text("step").notNull().default("idle"),
+  state: jsonb("state")
+    .$type<TelegramBotSessionState>()
+    .notNull()
+    .default({}),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});

@@ -10,7 +10,9 @@ GrenShop operates as an independent digital reseller and is not affiliated with,
 - **USDT Checkout and Sandbox Mode:** Direct crypto invoicing via NOWPayments (`BEP20`, `TRC20`, `ERC20`, `POLYGON`) with QR codes and verified IPN webhook processing, plus a local `sandbox` payment provider with one-click payment simulation for development.
 - **Customer USDT Wallet:** Reusable USDT balance for instant one-click checkout, crypto top-ups through the shared payment webhook pipeline, order-to-wallet refunds, and an immutable transaction ledger (`wallet_topups`, `wallet_transactions`).
 - **Authentication and Order Tracking:** Passwordless Google OAuth and Telegram Login Widget via Better Auth (with account linking), plus guest order lookup by Order ID and delivery email.
-- **Admin Console (`/[locale]/admin`):** Role-gated via `ADMIN_EMAILS` and `ADMIN_TELEGRAM_IDS`. Includes a manual fulfillment queue with one-click order-to-wallet refunds, digital code inventory management, live catalog feed sync/import, bulk catalog filtering/multi-select/editing, and wallet credit/debit controls.
+- **Admin Console (`/[locale]/admin`):** Role-gated via `ADMIN_EMAILS` and `ADMIN_TELEGRAM_IDS`. Includes a manual fulfillment queue with one-click order-to-wallet refunds, digital code inventory management, live catalog feed sync/import, bulk catalog filtering/multi-select/editing, wallet credit/debit controls, Canboso supplier controls, and Telegram bot webhook/command management.
+- **Canboso Supplier API Integration:** Supports all 3 Canboso Buyer API v2.3.0 product types (`account`, `slot` / `slot_chatgpt_business`, and `upgrade_account`), configurable retail markup % (default 35%) + minimum profit floor (default $0.50) with per-product `priceLocked` protection, two-phase idempotent fulfillment (`Idempotency-Key`), supplier order status sync, live USD supplier balance + configurable low-balance alerts, and a `429 Retry-After` rate-limit circuit breaker.
+- **Telegram Bot & Proactive Notifications:** Bilingual (`en` and `pt-BR`) Telegram bot synced 1:1 with the website catalog, pricing, wallet balance, and order vault. Supports Wallet and on-chain USDT checkout with scannable QR PNG invoices, `/admin` supplier controls, `@GrenShopSupport` direct support link, proactive admin alerts (low supplier balance, fulfillment failures, underpaid/manual orders), and buyer DMs on order delivery, wallet top-ups, and refunds.
 - **Internationalization and Theming:** `next-intl` routing for English (`en`) and Brazilian Portuguese (`pt-BR`) with a scalable language dropdown and light/dark themes.
 
 ## Tech Stack
@@ -52,19 +54,21 @@ GrenShop operates as an independent digital reseller and is not affiliated with,
    pnpm db:seed
    ```
 
-5. Start the development server:
+5. Start the development server (runs both the Next.js web app and Telegram bot polling together when `TELEGRAM_BOT_TOKEN` is configured):
 
    ```bash
    pnpm dev
    ```
 
-   Open `http://localhost:3000` (redirects to `/en`).
+   Open `http://localhost:3000` (redirects to `/en`). To run only the web server without bot polling, use `pnpm dev:web`.
 
 ## Available Scripts
 
 | Script | Command | Description |
 | :--- | :--- | :--- |
-| `pnpm dev` | `next dev` | Start the Next.js development server |
+| `pnpm dev` | `node --env-file=.env scripts/dev.mjs` | Start Next.js dev server and Telegram bot polling together |
+| `pnpm dev:web` | `next dev` | Start only the Next.js development server |
+| `pnpm bot:dev` | `tsx --env-file=.env scripts/bot-polling.ts` | Start only the Telegram bot in long-polling mode |
 | `pnpm build` | `next build` | Build the production application and typecheck |
 | `pnpm start` | `next start` | Start the production Next.js server |
 | `pnpm lint` | `next lint` | Run Next.js linting |
@@ -88,10 +92,13 @@ Reference matching `.env.example`:
 | `NOWPAYMENTS_IPN_SECRET` | NOWPayments IPN secret used to verify payment webhook signatures |
 | `GOOGLE_CLIENT_ID` | Optional Google OAuth client ID for Google sign-in |
 | `GOOGLE_CLIENT_SECRET` | Optional Google OAuth client secret for Google sign-in |
-| `TELEGRAM_BOT_TOKEN` | Optional Telegram bot token for Telegram Login verification |
+| `TELEGRAM_BOT_TOKEN` | Optional Telegram bot token for Telegram Login, the storefront bot, and DM alerts |
 | `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | Optional public Telegram bot username for the login widget |
 | `ADMIN_EMAILS` | Comma-separated list of user emails granted access to `/admin` |
-| `ADMIN_TELEGRAM_IDS` | Comma-separated list of Telegram user IDs granted access to `/admin` |
+| `ADMIN_TELEGRAM_IDS` | Comma-separated list of Telegram user IDs granted access to `/admin` and admin alerts |
+| `CANBOSO_API_KEY` | Optional Canboso Buyer API key (`tgb_...`) for live catalog sync, balance checks, and automated fulfillment |
+| `TELEGRAM_WEBHOOK_SECRET` | 32-byte random hex secret verifying `X-Telegram-Bot-Api-Secret-Token` on `POST /api/telegram/webhook` |
+| `NEXT_PUBLIC_TELEGRAM_SUPPORT_USERNAME` | Telegram support handle shown in the bot Support/Help menu (default: `GrenShopSupport`) |
 
 ## Docker Deployment
 
@@ -107,6 +114,7 @@ The repository includes `Dockerfile` (multi-stage `node:22-alpine` standalone bu
 Notes:
 - The `postgres` service in `docker-compose.yml` is internal to the Compose network (port `5432` is not published to the host by default), and `web` connects via `postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/grenshop`.
 - Ensure your target PostgreSQL database has the Drizzle schema pushed (`pnpm db:push`) and optional seed data loaded (`pnpm db:seed`) before serving traffic.
+- **Telegram Bot in Production:** With `NEXT_PUBLIC_APP_URL=https://yourdomain.com` and `TELEGRAM_WEBHOOK_SECRET` set, open **Admin → Catalog & Import → Telegram Bot Sync & Webhook** and click **Register HTTPS Webhook** to point Telegram at `https://yourdomain.com/api/telegram/webhook` (no separate bot process needed). For local development without an HTTPS tunnel, use `pnpm dev` or `pnpm bot:dev` for long-polling.
 
 ## Project Structure
 
@@ -114,25 +122,31 @@ Notes:
 src/
   app/
     [locale]/            Localized pages (storefront, product detail, checkout, orders, wallet, guide, policies, auth, admin)
-    api/                 REST routes (products, orders, wallet, payments/sandbox webhooks, auth, admin operations)
+    api/                 REST routes (products, orders, wallet, payments/sandbox webhooks, Telegram webhook, auth, admin suppliers/telegram)
   components/            UI components (CatalogShelf, BrandMark, ProductArtwork, WalletClient, AdminClient, SiteHeader, etc.)
   db/                    Drizzle schema, database client, and seed script
   i18n/                  next-intl routing and request config
   lib/
     payments/            NOWPayments and Sandbox provider integrations + webhook verification
     wallet/              Atomic wallet balance, top-up, checkout, and refund services
-    fulfillment/         Order fulfillment helpers
+    orders/              Shared crypto order creation and validation
+    suppliers/           Canboso Buyer API v2.3.0 client, markup math, and rate-limit guard
+    telegram/            Telegram Bot API client, bilingual i18n, bot router, user/session helpers, and DM alerts
+    fulfillment/         Local code-pool, Canboso API fulfillment, and manual dispatch helpers
     *.ts                 Auth, catalog metadata/sync/import, admin bulk helpers, formatting
 messages/                Translation dictionaries (en.json, pt-BR.json)
 public/brands/           Static SVG brand marks
-scripts/test-core.ts     Core automated verification tests
+scripts/
+  dev.mjs                Unified local launcher (Next.js dev + Telegram bot poller)
+  bot-polling.ts         Standalone Telegram bot long-polling runner
+  test-core.ts           Core automated verification tests
 DESIGN.md                Visual design and UI tokens reference
 PRODUCT.md               Product and operational specifications
 ```
 
 ## Testing and Verification
 
-Run the core test suite (covers money math, webhook signature verification, DB idempotency, bulk catalog edits, storefront metadata parsing, and wallet transactions):
+Run the core test suite (covers money math, webhook signature verification, DB idempotency, bulk catalog edits, storefront metadata parsing, wallet transactions, Canboso supplier integration, Telegram alerts, and bot flows):
 
 ```bash
 pnpm test:core

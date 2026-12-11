@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { orders, products } from "@/db/schema";
 import { getServerSession } from "@/lib/auth";
+import { syncCanbosoOrderStatus } from "@/lib/fulfillment/canboso";
 
 export async function GET(
   request: NextRequest,
@@ -37,20 +38,41 @@ export async function GET(
       return NextResponse.json({ error: "Order not found" }, { status: 404 });
     }
 
+    let currentOrder = row.order;
+    if (
+      currentOrder.supplierProvider === "canboso" &&
+      currentOrder.supplierOrderCode &&
+      currentOrder.fulfillmentStatus === "manual_pending"
+    ) {
+      const syncRes = await syncCanbosoOrderStatus(currentOrder.id).catch(
+        () => null
+      );
+      if (syncRes?.updated) {
+        const [refreshed] = await db
+          .select()
+          .from(orders)
+          .where(eq(orders.id, currentOrder.id))
+          .limit(1);
+        if (refreshed) {
+          currentOrder = refreshed;
+        }
+      }
+    }
+
     const session = await getServerSession();
     const isAdmin = session?.user?.role === "admin";
     const isOwner =
-      Boolean(session?.user?.id) && row.order.userId === session?.user?.id;
+      Boolean(session?.user?.id) && currentOrder.userId === session?.user?.id;
     const isEmailMatch =
       Boolean(emailParam) &&
-      row.order.customerEmail.toLowerCase() === emailParam;
+      currentOrder.customerEmail.toLowerCase() === emailParam;
 
     const canRevealPayload = isAdmin || isOwner || isEmailMatch;
 
     return NextResponse.json({
       order: {
-        ...row.order,
-        deliveredPayload: canRevealPayload ? row.order.deliveredPayload : null,
+        ...currentOrder,
+        deliveredPayload: canRevealPayload ? currentOrder.deliveredPayload : null,
       },
       product: row.product,
       authorizedForPayload: canRevealPayload,

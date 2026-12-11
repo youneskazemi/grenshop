@@ -3,13 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "node --env-file=.env scripts/dev.mjs",
+    "dev:web": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
     "db:push": "node --env-file=.env ./node_modules/drizzle-kit/bin.cjs push",
     "db:seed": "tsx --env-file=.env src/db/seed.ts",
-    "test:core": "tsx --env-file=.env scripts/test-core.ts"
+    "test:core": "tsx --env-file=.env scripts/test-core.ts",
+    "bot:dev": "tsx --env-file=.env scripts/bot-polling.ts"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",

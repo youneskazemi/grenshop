@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   ArrowsClockwise,
   CloudArrowDown,
@@ -9,8 +9,14 @@ import {
   Wallet,
 } from "@phosphor-icons/react";
 import { useTranslations } from "next-intl";
+import type { OrderSupplierInputs } from "@/db/schema";
 import type { PublicCatalogFeedConfig } from "@/lib/catalog-sync";
 import { formatPriceUsdt } from "@/lib/format";
+import {
+  computeRetailPriceCents,
+  DEFAULT_MARKUP_PERCENT,
+  DEFAULT_MIN_PROFIT_CENTS,
+} from "@/lib/suppliers/canboso";
 import {
   AdminCatalogTable,
   type AdminCatalogRow,
@@ -29,6 +35,13 @@ export interface AdminOrderRow {
   paymentStatus: string;
   fulfillmentStatus: string;
   deliveredPayload: string | null;
+  supplierProvider?: string | null;
+  supplierOrderCode?: string | null;
+  supplierOrderStatus?: string | null;
+  supplierFulfillmentStatus?: string | null;
+  supplierCostCents?: number | null;
+  supplierError?: string | null;
+  supplierInputs?: OrderSupplierInputs | null;
 }
 
 export interface AdminInventoryRow {
@@ -36,9 +49,59 @@ export interface AdminInventoryRow {
   slug: string;
   titleEn: string;
   fulfillmentMode: string;
+  supplierProvider?: string | null;
   priceCents: number;
   availableCount: number;
   deliveredCount: number;
+}
+
+interface CanbosoAdminStatus {
+  configured: boolean;
+  keySource: "env" | "db" | "none";
+  maskedKey: string | null;
+  markupPercent: number;
+  minProfitCents: number;
+  autoFulfillCanboso: boolean;
+  lowBalanceThresholdCents: number;
+  lastLowBalanceAlertAt: string | null;
+  isLowBalance: boolean;
+  telegramAlertsConfigured: boolean;
+  adminTelegramCount: number;
+  balance: {
+    currency: string;
+    balance: number;
+    updatedAt: string | null;
+  } | null;
+  balanceError: string | null;
+  rateLimit: {
+    active: boolean;
+    retryAfterSeconds: number;
+  };
+  productStats: {
+    total: number;
+    active: number;
+    locked: number;
+    accountCount: number;
+    slotCount: number;
+    upgradeCount: number;
+  };
+}
+
+interface TelegramBotAdminStatus {
+  configured: boolean;
+  botUsername: string | null;
+  webhookSecretConfigured: boolean;
+  appUrl: string;
+  botInfo: {
+    id: number;
+    username: string | null;
+    firstName: string;
+  } | null;
+  webhookInfo: {
+    url: string;
+    pending_update_count: number;
+    last_error_message?: string;
+  } | null;
 }
 
 export interface AdminWalletUserRow {
@@ -164,9 +227,104 @@ export function AdminClient({
   const [walletNote, setWalletNote] = useState("");
   const [walletBusy, setWalletBusy] = useState(false);
 
+  const [canbosoStatus, setCanbosoStatus] =
+    useState<CanbosoAdminStatus | null>(null);
+  const [canbosoMarkupInput, setCanbosoMarkupInput] = useState(
+    String(initialFeedConfig?.markupPercent ?? DEFAULT_MARKUP_PERCENT)
+  );
+  const [canbosoMinProfitUsd, setCanbosoMinProfitUsd] = useState(
+    (
+      (initialFeedConfig?.minProfitCents ?? DEFAULT_MIN_PROFIT_CENTS) / 100
+    ).toFixed(2)
+  );
+  const [canbosoAutoFulfill, setCanbosoAutoFulfill] = useState(
+    initialFeedConfig?.autoFulfillCanboso ?? true
+  );
+  const [canbosoLowThresholdUsd, setCanbosoLowThresholdUsd] = useState(
+    (
+      (initialFeedConfig?.lowBalanceThresholdCents ?? 2000) / 100
+    ).toFixed(2)
+  );
+  const [canbosoDbKeyInput, setCanbosoDbKeyInput] = useState("");
+  const [canbosoClearDbKey, setCanbosoClearDbKey] = useState(false);
+  const [canbosoBusy, setCanbosoBusy] = useState(false);
+
+  const [tgBotStatus, setTgBotStatus] =
+    useState<TelegramBotAdminStatus | null>(null);
+  const [tgBotBusy, setTgBotBusy] = useState(false);
+
   const pendingQueue = orders.filter(
     (o) => o.fulfillmentStatus === "manual_pending"
   );
+  const localInventory = inventory.filter(
+    (item) => item.supplierProvider !== "canboso"
+  );
+
+  const loadCanbosoStatus = async () => {
+    try {
+      const [cbRes, tgRes] = await Promise.all([
+        fetch("/api/admin/suppliers/canboso", { cache: "no-store" }),
+        fetch("/api/admin/telegram", { cache: "no-store" }),
+      ]);
+      if (cbRes.ok) {
+        const data = (await cbRes.json()) as CanbosoAdminStatus;
+        setCanbosoStatus(data);
+        setCanbosoMarkupInput(String(data.markupPercent));
+        setCanbosoMinProfitUsd((data.minProfitCents / 100).toFixed(2));
+        setCanbosoAutoFulfill(data.autoFulfillCanboso);
+        setCanbosoLowThresholdUsd(
+          (data.lowBalanceThresholdCents / 100).toFixed(2)
+        );
+      }
+      if (tgRes.ok) {
+        const tgData = (await tgRes.json()) as TelegramBotAdminStatus;
+        setTgBotStatus(tgData);
+      }
+    } catch {
+      // Ignore transient load error.
+    }
+  };
+
+  const handleTelegramBotAction = async (
+    action: "sync_commands" | "register_webhook" | "delete_webhook"
+  ) => {
+    setFeedback(null);
+    setErrorMsg(null);
+    setTgBotBusy(true);
+    try {
+      const res = await fetch("/api/admin/telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        webhookUrl?: string;
+      };
+      if (!res.ok) {
+        setErrorMsg(data.error || "Telegram bot action failed");
+      } else {
+        await loadCanbosoStatus();
+        if (action === "sync_commands") {
+          setFeedback(t("tgBotCommandsSynced"));
+        } else if (action === "register_webhook") {
+          setFeedback(
+            t("tgBotWebhookRegistered", { url: data.webhookUrl ?? "" })
+          );
+        } else {
+          setFeedback(t("tgBotWebhookCleared"));
+        }
+      }
+    } catch {
+      setErrorMsg("Telegram bot action failed");
+    } finally {
+      setTgBotBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadCanbosoStatus();
+  }, []);
 
   const applyConfigState = (cfg: PublicCatalogFeedConfig | null) => {
     setFeedConfig(cfg);
@@ -184,12 +342,13 @@ export function AdminClient({
   };
 
   const reloadAdminData = async () => {
-    const [oRes, iRes, cRes, sRes, wRes] = await Promise.all([
+    const [oRes, iRes, cRes, sRes, wRes, cbRes] = await Promise.all([
       fetch("/api/admin/orders", { cache: "no-store" }),
       fetch("/api/admin/inventory", { cache: "no-store" }),
       fetch("/api/admin/catalog", { cache: "no-store" }),
       fetch("/api/admin/catalog/sync", { cache: "no-store" }),
       fetch("/api/admin/wallet", { cache: "no-store" }),
+      fetch("/api/admin/suppliers/canboso", { cache: "no-store" }),
     ]);
     if (oRes.ok) {
       const oData = (await oRes.json()) as { orders: AdminOrderRow[] };
@@ -216,6 +375,139 @@ export function AdminClient({
       };
       setWalletUsers(wData.users);
       setWalletLedger(wData.transactions);
+    }
+    if (cbRes.ok) {
+      const cbData = (await cbRes.json()) as CanbosoAdminStatus;
+      setCanbosoStatus(cbData);
+      setCanbosoMarkupInput(String(cbData.markupPercent));
+      setCanbosoMinProfitUsd((cbData.minProfitCents / 100).toFixed(2));
+      setCanbosoAutoFulfill(cbData.autoFulfillCanboso);
+      setCanbosoLowThresholdUsd(
+        (cbData.lowBalanceThresholdCents / 100).toFixed(2)
+      );
+    }
+  };
+
+  const handleSaveCanbosoSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    setErrorMsg(null);
+    const markupPercent = Math.max(
+      0,
+      Math.min(500, Math.round(Number(canbosoMarkupInput) || 0))
+    );
+    const minProfitCents = Math.max(
+      0,
+      Math.min(10_000, Math.round((Number(canbosoMinProfitUsd) || 0) * 100))
+    );
+    const lowBalanceThresholdCents = Math.max(
+      0,
+      Math.min(
+        1_000_000,
+        Math.round((Number(canbosoLowThresholdUsd) || 0) * 100)
+      )
+    );
+    setCanbosoBusy(true);
+    try {
+      const res = await fetch("/api/admin/suppliers/canboso", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          markupPercent,
+          minProfitCents,
+          autoFulfillCanboso: canbosoAutoFulfill,
+          lowBalanceThresholdCents,
+          ...(canbosoDbKeyInput.trim()
+            ? { canbosoApiKey: canbosoDbKeyInput.trim() }
+            : {}),
+          ...(canbosoClearDbKey ? { clearCanbosoApiKey: true } : {}),
+          recalculateNow: true,
+          syncNow: false,
+        }),
+      });
+      const data = (await res.json()) as {
+        recalculatedCount?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        setErrorMsg(data.error || "Failed to save Canboso settings");
+      } else {
+        setCanbosoDbKeyInput("");
+        setCanbosoClearDbKey(false);
+        await reloadAdminData();
+        setFeedback(
+          t("canbosoPricingSaved", { count: data.recalculatedCount ?? 0 })
+        );
+      }
+    } catch {
+      setErrorMsg("Failed to save Canboso settings");
+    } finally {
+      setCanbosoBusy(false);
+    }
+  };
+
+  const handleCanbosoAction = async (
+    action:
+      | "sync_catalog"
+      | "refresh_balance"
+      | "test_telegram_alert"
+      | "retry_purchase"
+      | "sync_order",
+    orderId?: string
+  ) => {
+    setFeedback(null);
+    setErrorMsg(null);
+    if (orderId) {
+      setBusyId(orderId);
+    } else {
+      setCanbosoBusy(true);
+    }
+    try {
+      const res = await fetch("/api/admin/suppliers/canboso", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(orderId ? { action, orderId } : { action }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        syncResult?: { imported?: number; deactivated?: number };
+        balance?: { currency: string; balance: number };
+        result?: { status?: string; orderCode?: string; updated?: boolean };
+      };
+      if (!res.ok) {
+        setErrorMsg(data.error || "Canboso action failed");
+      } else {
+        await reloadAdminData();
+        if (action === "sync_catalog") {
+          setFeedback(
+            t("syncSavedSuccess", {
+              imported: data.syncResult?.imported ?? 0,
+              deactivated: data.syncResult?.deactivated ?? 0,
+            })
+          );
+        } else if (action === "refresh_balance") {
+          setFeedback(
+            `${t("canbosoBalanceLabel")}: ${data.balance?.balance ?? 0} ${data.balance?.currency ?? "USD"}`
+          );
+        } else if (action === "test_telegram_alert") {
+          setFeedback(t("canbosoTestTelegramSuccess"));
+        } else if (action === "retry_purchase") {
+          setFeedback(
+            `Supplier order ${data.result?.orderCode ?? ""} (${data.result?.status ?? "updated"})`
+          );
+        } else if (action === "sync_order") {
+          setFeedback(
+            data.result?.updated
+              ? `Supplier status updated (${data.result?.status ?? ""})`
+              : "Supplier order status is unchanged."
+          );
+        }
+      }
+    } catch {
+      setErrorMsg("Canboso action failed");
+    } finally {
+      setBusyId(null);
+      setCanbosoBusy(false);
     }
   };
 
@@ -626,6 +918,58 @@ export function AdminClient({
 
       {tab === "queue" && (
         <div className="space-y-8">
+          {canbosoStatus && (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-semibold text-[var(--ink)]">
+                  {t("canbosoBalanceLabel")}:
+                </span>
+                {canbosoStatus.balance ? (
+                  <span
+                    className={`font-mono-code font-bold tabular-nums ${
+                      canbosoStatus.isLowBalance
+                        ? "text-[var(--danger)]"
+                        : "text-[var(--mint-ink)]"
+                    }`}
+                  >
+                    {canbosoStatus.balance.balance.toFixed(2)}{" "}
+                    {canbosoStatus.balance.currency}
+                  </span>
+                ) : (
+                  <span className="text-[var(--ink-muted)]">
+                    {canbosoStatus.balanceError || t("canbosoBalanceUnavailable")}
+                  </span>
+                )}
+                {canbosoStatus.isLowBalance && canbosoStatus.balance && (
+                  <span className="px-2 py-0.5 rounded bg-[var(--warning-bg)] text-[var(--warning-ink)] font-semibold">
+                    {t("canbosoLowBalanceBanner", {
+                      balance: canbosoStatus.balance.balance.toFixed(2),
+                      threshold: (
+                        canbosoStatus.lowBalanceThresholdCents / 100
+                      ).toFixed(2),
+                    })}
+                  </span>
+                )}
+                {canbosoStatus.rateLimit.active && (
+                  <span className="px-2 py-0.5 rounded bg-[var(--warning-bg)] text-[var(--warning-ink)] font-semibold">
+                    {t("canbosoRateLimitWarning", {
+                      seconds: canbosoStatus.rateLimit.retryAfterSeconds,
+                    })}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={canbosoBusy || !canbosoStatus.configured}
+                onClick={() => handleCanbosoAction("refresh_balance")}
+                className="min-h-9 px-3 inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] hover:border-[#8B5CF6] text-xs font-semibold text-[var(--ink)] disabled:opacity-50 cursor-pointer"
+              >
+                <ArrowsClockwise size={14} weight="bold" aria-hidden="true" />
+                <span>{t("canbosoRefreshBalance")}</span>
+              </button>
+            </div>
+          )}
+
           <section className="space-y-3">
             <h2 className="text-lg font-bold text-[var(--ink)]">
               {t("pendingQueueTitle")}
@@ -662,6 +1006,77 @@ export function AdminClient({
                         {formatPriceUsdt(ord.totalPriceCents)}
                       </span>
                     </div>
+
+                    {ord.supplierProvider === "canboso" && (
+                      <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-[var(--ink)]">
+                              Canboso:
+                            </span>
+                            {ord.supplierOrderCode ? (
+                              <span className="font-mono-code px-2 py-0.5 rounded bg-[var(--mint-bg)] text-[var(--mint-ink)] font-semibold">
+                                {ord.supplierOrderCode}
+                                {ord.supplierOrderStatus
+                                  ? ` (${ord.supplierOrderStatus})`
+                                  : ""}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-[var(--warning-bg)] text-[var(--warning-ink)] font-semibold">
+                                {ord.supplierOrderStatus || "pending"}
+                              </span>
+                            )}
+                            {ord.supplierInputs?.customerEmail && (
+                              <span className="text-[var(--ink-muted)]">
+                                Target: {ord.supplierInputs.customerEmail}
+                              </span>
+                            )}
+                            {ord.supplierInputs?.slotMonths && (
+                              <span className="text-[var(--ink-muted)]">
+                                {ord.supplierInputs.slotMonths} mo
+                              </span>
+                            )}
+                            {ord.supplierInputs?.customerAccounts &&
+                              ord.supplierInputs.customerAccounts.length > 0 && (
+                                <span className="text-[var(--ink-muted)]">
+                                  Accounts:{" "}
+                                  {ord.supplierInputs.customerAccounts.join(", ")}
+                                </span>
+                              )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {!ord.supplierOrderCode ? (
+                              <button
+                                type="button"
+                                disabled={busyId === ord.id}
+                                onClick={() =>
+                                  handleCanbosoAction("retry_purchase", ord.id)
+                                }
+                                className="min-h-9 px-3 rounded-lg border border-[#7C3AED] text-[var(--violet-ink)] hover:bg-[#7C3AED]/10 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                              >
+                                {t("canbosoRetryPurchase")}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busyId === ord.id}
+                                onClick={() =>
+                                  handleCanbosoAction("sync_order", ord.id)
+                                }
+                                className="min-h-9 px-3 rounded-lg border border-[var(--border)] hover:border-[#8B5CF6] text-xs font-semibold text-[var(--ink)] disabled:opacity-50 cursor-pointer"
+                              >
+                                {t("canbosoSyncOrderStatus")}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {ord.supplierError && (
+                          <div className="text-[var(--danger)] font-medium">
+                            {ord.supplierError}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <div className="flex flex-col sm:flex-row gap-2.5">
                       <input
@@ -715,7 +1130,12 @@ export function AdminClient({
                     return (
                       <tr key={ord.id}>
                         <td className="px-4 py-3 font-mono-code font-semibold">
-                          {ord.orderNumber}
+                          <div>{ord.orderNumber}</div>
+                          {ord.supplierOrderCode && (
+                            <div className="text-[11px] font-normal text-[var(--ink-muted)]">
+                              {ord.supplierOrderCode}
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3">{ord.productTitleEn}</td>
                         <td className="px-4 py-3 text-[var(--ink-muted)]">
@@ -762,7 +1182,7 @@ export function AdminClient({
             {t("inventoryTitle")}
           </h2>
           <div className="space-y-4">
-            {inventory.map((item) => (
+            {localInventory.map((item) => (
               <div
                 key={item.productId}
                 className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3"
@@ -822,6 +1242,338 @@ export function AdminClient({
 
       {tab === "catalog" && (
         <div className="space-y-8">
+          <form
+            onSubmit={handleSaveCanbosoSettings}
+            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4"
+            noValidate
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-[var(--ink)]">
+                  {t("canbosoPanelTitle")}
+                </h2>
+                <p className="text-xs text-[var(--ink-muted)] mt-0.5">
+                  {t("canbosoPanelSubtitle")}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    canbosoStatus?.configured
+                      ? "bg-[var(--mint-bg)] text-[var(--mint-ink)]"
+                      : "bg-[var(--warning-bg)] text-[var(--warning-ink)]"
+                  }`}
+                >
+                  {canbosoStatus?.configured
+                    ? t("canbosoConnected", {
+                        source: canbosoStatus.keySource,
+                        masked: canbosoStatus.maskedKey ?? "",
+                      })
+                    : t("canbosoNotConfigured")}
+                </span>
+                {canbosoStatus?.balance && (
+                  <span className="rounded-lg px-3 py-1.5 bg-[var(--surface-subtle)] text-xs font-mono-code font-bold text-[var(--ink)] tabular-nums">
+                    {canbosoStatus.balance.balance.toFixed(2)}{" "}
+                    {canbosoStatus.balance.currency}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {canbosoStatus?.isLowBalance && canbosoStatus.balance && (
+              <div
+                role="alert"
+                className="rounded-lg bg-[var(--warning-bg)] text-[var(--warning-ink)] px-3.5 py-2.5 text-xs font-semibold"
+              >
+                {t("canbosoLowBalanceBanner", {
+                  balance: canbosoStatus.balance.balance.toFixed(2),
+                  threshold: (
+                    canbosoStatus.lowBalanceThresholdCents / 100
+                  ).toFixed(2),
+                })}
+              </div>
+            )}
+
+            {canbosoStatus?.rateLimit.active && (
+              <div
+                role="alert"
+                className="rounded-lg bg-[var(--warning-bg)] text-[var(--warning-ink)] px-3.5 py-2.5 text-xs font-medium"
+              >
+                {t("canbosoRateLimitWarning", {
+                  seconds: canbosoStatus.rateLimit.retryAfterSeconds,
+                })}
+              </div>
+            )}
+
+            {canbosoStatus?.productStats && (
+              <div className="text-xs text-[var(--ink-muted)] tabular-nums">
+                {t("canbosoStatsSummary", {
+                  total: canbosoStatus.productStats.total,
+                  active: canbosoStatus.productStats.active,
+                  locked: canbosoStatus.productStats.locked,
+                  accounts: canbosoStatus.productStats.accountCount,
+                  slots: canbosoStatus.productStats.slotCount,
+                  upgrades: canbosoStatus.productStats.upgradeCount,
+                })}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="canboso-markup"
+                  className="block text-xs font-semibold text-[var(--ink)]"
+                >
+                  {t("canbosoMarkupLabel")}
+                </label>
+                <input
+                  id="canboso-markup"
+                  type="number"
+                  min={0}
+                  max={500}
+                  step={1}
+                  value={canbosoMarkupInput}
+                  onChange={(e) => setCanbosoMarkupInput(e.target.value)}
+                  className="w-full min-h-11 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-mono-code text-sm text-[var(--ink)]"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="canboso-min-profit"
+                  className="block text-xs font-semibold text-[var(--ink)]"
+                >
+                  {t("canbosoMinProfitLabel")}
+                </label>
+                <input
+                  id="canboso-min-profit"
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.05"
+                  value={canbosoMinProfitUsd}
+                  onChange={(e) => setCanbosoMinProfitUsd(e.target.value)}
+                  className="w-full min-h-11 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-mono-code text-sm text-[var(--ink)]"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="canboso-low-threshold"
+                  className="block text-xs font-semibold text-[var(--ink)]"
+                >
+                  {t("canbosoLowThresholdLabel")}
+                </label>
+                <input
+                  id="canboso-low-threshold"
+                  type="number"
+                  min={0}
+                  max={10000}
+                  step="1"
+                  value={canbosoLowThresholdUsd}
+                  onChange={(e) => setCanbosoLowThresholdUsd(e.target.value)}
+                  className="w-full min-h-11 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-mono-code text-sm text-[var(--ink)]"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="canboso-db-key"
+                  className="block text-xs font-semibold text-[var(--ink)]"
+                >
+                  {t("canbosoApiKeyOverrideLabel")}
+                </label>
+                <input
+                  id="canboso-db-key"
+                  type="password"
+                  value={canbosoDbKeyInput}
+                  onChange={(e) => setCanbosoDbKeyInput(e.target.value)}
+                  placeholder={
+                    canbosoStatus?.keySource === "db"
+                      ? t("canbosoApiKeySavedPlaceholder")
+                      : "tgb_..."
+                  }
+                  className="w-full min-h-11 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] font-mono-code text-sm text-[var(--ink)]"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-xs text-[var(--ink-muted)] flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
+              <span className="font-semibold text-[var(--ink)]">
+                {t("canbosoPricePreviewLabel")}:
+              </span>
+              {[100, 315, 1000].map((cost) => {
+                const pct = Math.max(
+                  0,
+                  Math.min(500, Math.round(Number(canbosoMarkupInput) || 0))
+                );
+                const floor = Math.max(
+                  0,
+                  Math.min(
+                    10_000,
+                    Math.round((Number(canbosoMinProfitUsd) || 0) * 100)
+                  )
+                );
+                const retail = computeRetailPriceCents(cost, pct, floor);
+                return (
+                  <span key={cost}>
+                    {formatPriceUsdt(cost)} →{" "}
+                    <strong className="text-[var(--ink)]">
+                      {formatPriceUsdt(retail)}
+                    </strong>
+                  </span>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="inline-flex items-center gap-2.5 text-sm text-[var(--ink)] cursor-pointer min-h-11">
+                  <input
+                    type="checkbox"
+                    checked={canbosoAutoFulfill}
+                    onChange={(e) => setCanbosoAutoFulfill(e.target.checked)}
+                    className="w-4 h-4 accent-[#7C3AED]"
+                  />
+                  <span>{t("canbosoAutoFulfillLabel")}</span>
+                </label>
+
+                {canbosoStatus?.keySource === "db" && (
+                  <label className="inline-flex items-center gap-2.5 text-sm text-[var(--ink)] cursor-pointer min-h-11">
+                    <input
+                      type="checkbox"
+                      checked={canbosoClearDbKey}
+                      onChange={(e) => setCanbosoClearDbKey(e.target.checked)}
+                      className="w-4 h-4 accent-[#7C3AED]"
+                    />
+                    <span>{t("canbosoClearKeyLabel")}</span>
+                  </label>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={
+                    canbosoBusy || !canbosoStatus?.telegramAlertsConfigured
+                  }
+                  onClick={() => handleCanbosoAction("test_telegram_alert")}
+                  className="min-h-11 px-4 inline-flex items-center gap-2 rounded-lg border border-[var(--border)] hover:border-[#8B5CF6] text-sm font-semibold text-[var(--ink)] disabled:opacity-50 cursor-pointer"
+                >
+                  <span>{t("canbosoTestTelegramButton")}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={canbosoBusy || !canbosoStatus?.configured}
+                  onClick={() => handleCanbosoAction("refresh_balance")}
+                  className="min-h-11 px-4 inline-flex items-center gap-2 rounded-lg border border-[var(--border)] hover:border-[#8B5CF6] text-sm font-semibold text-[var(--ink)] disabled:opacity-50 cursor-pointer"
+                >
+                  <Wallet size={16} weight="duotone" aria-hidden="true" />
+                  <span>{t("canbosoRefreshBalance")}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={canbosoBusy || !canbosoStatus?.configured}
+                  onClick={() => handleCanbosoAction("sync_catalog")}
+                  className="min-h-11 px-4 inline-flex items-center gap-2 rounded-lg border border-[var(--border)] hover:border-[#8B5CF6] text-sm font-semibold text-[var(--ink)] disabled:opacity-50 cursor-pointer"
+                >
+                  <ArrowsClockwise size={16} weight="bold" aria-hidden="true" />
+                  <span>
+                    {canbosoBusy
+                      ? t("canbosoSyncingCatalog")
+                      : t("canbosoSyncCatalogButton")}
+                  </span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={canbosoBusy}
+                  className="min-h-11 px-5 inline-flex items-center justify-center gap-2 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer shrink-0"
+                >
+                  <span>
+                    {canbosoBusy
+                      ? t("canbosoSavingPricing")
+                      : t("canbosoSavePricingButton")}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </form>
+
+          {tgBotStatus && (
+            <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-[var(--ink)]">
+                    {t("tgBotPanelTitle")}
+                  </h2>
+                  <p className="text-xs text-[var(--ink-muted)] mt-0.5">
+                    {t("tgBotPanelSubtitle")}
+                  </p>
+                </div>
+                <span
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    tgBotStatus.configured
+                      ? "bg-[var(--mint-bg)] text-[var(--mint-ink)]"
+                      : "bg-[var(--warning-bg)] text-[var(--warning-ink)]"
+                  }`}
+                >
+                  {tgBotStatus.configured
+                    ? t("tgBotConnected", {
+                        username:
+                          tgBotStatus.botInfo?.username ||
+                          tgBotStatus.botUsername ||
+                          "bot",
+                      })
+                    : t("tgBotNotConfigured")}
+                </span>
+              </div>
+
+              <div className="text-xs text-[var(--ink-muted)] font-mono-code break-all">
+                {tgBotStatus.webhookInfo?.url
+                  ? t("tgBotWebhookActive", {
+                      url: tgBotStatus.webhookInfo.url,
+                      pending: tgBotStatus.webhookInfo.pending_update_count,
+                    })
+                  : t("tgBotWebhookNone")}
+              </div>
+
+              {tgBotStatus.webhookInfo?.last_error_message && (
+                <div className="text-xs text-[var(--danger)] font-medium">
+                  {tgBotStatus.webhookInfo.last_error_message}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5">
+                {tgBotStatus.webhookInfo?.url && (
+                  <button
+                    type="button"
+                    disabled={tgBotBusy}
+                    onClick={() => handleTelegramBotAction("delete_webhook")}
+                    className="min-h-11 px-4 rounded-lg border border-[var(--border)] hover:border-[var(--danger)] text-sm font-semibold text-[var(--ink)] disabled:opacity-50 cursor-pointer"
+                  >
+                    {t("tgBotClearWebhookBtn")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={tgBotBusy || !tgBotStatus.configured}
+                  onClick={() => handleTelegramBotAction("sync_commands")}
+                  className="min-h-11 px-4 rounded-lg border border-[var(--border)] hover:border-[#8B5CF6] text-sm font-semibold text-[var(--ink)] disabled:opacity-50 cursor-pointer"
+                >
+                  {t("tgBotSyncCommandsBtn")}
+                </button>
+                <button
+                  type="button"
+                  disabled={tgBotBusy || !tgBotStatus.configured}
+                  onClick={() => handleTelegramBotAction("register_webhook")}
+                  className="min-h-11 px-5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
+                >
+                  {t("tgBotRegisterWebhookBtn")}
+                </button>
+              </div>
+            </section>
+          )}
+
           <form
             onSubmit={handleSaveAndSync}
             className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4"

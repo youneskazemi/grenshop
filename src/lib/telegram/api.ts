@@ -1,0 +1,335 @@
+import crypto from "node:crypto";
+import { redactTelegramToken } from "@/lib/telegram/notify";
+
+export interface TelegramUser {
+  id: number;
+  is_bot?: boolean;
+  first_name: string;
+  last_name?: string;
+  username?: string;
+  language_code?: string;
+}
+
+export interface TelegramChat {
+  id: number;
+  type: "private" | "group" | "supergroup" | "channel";
+  username?: string;
+  first_name?: string;
+  last_name?: string;
+}
+
+export interface TelegramMessage {
+  message_id: number;
+  from?: TelegramUser;
+  chat: TelegramChat;
+  date: number;
+  text?: string;
+}
+
+export interface TelegramCallbackQuery {
+  id: string;
+  from: TelegramUser;
+  message?: TelegramMessage;
+  data?: string;
+}
+
+export interface TelegramUpdate {
+  update_id: number;
+  message?: TelegramMessage;
+  callback_query?: TelegramCallbackQuery;
+}
+
+export interface InlineKeyboardButton {
+  text: string;
+  callback_data?: string;
+  url?: string;
+}
+
+export interface InlineKeyboardMarkup {
+  inline_keyboard: InlineKeyboardButton[][];
+}
+
+export interface KeyboardButton {
+  text: string;
+}
+
+export interface ReplyKeyboardMarkup {
+  keyboard: KeyboardButton[][];
+  resize_keyboard?: boolean;
+  is_persistent?: boolean;
+}
+
+export interface BotCommand {
+  command: string;
+  description: string;
+}
+
+export interface TelegramApiOptions {
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
+
+function getBotToken(): string {
+  return process.env.TELEGRAM_BOT_TOKEN?.trim() ?? "";
+}
+
+export function verifyTelegramWebhookSecret(headerValue: string | null): boolean {
+  const expected = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() ?? "";
+  if (!expected || !headerValue) {
+    return false;
+  }
+  const a = Buffer.from(headerValue.trim(), "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export async function callTelegramApi<T = unknown>(
+  method: string,
+  payload: Record<string, unknown>,
+  options?: TelegramApiOptions
+): Promise<{ ok: boolean; result?: T; error?: string; description?: string }> {
+  const token = getBotToken();
+  if (!token) {
+    return { ok: false, error: "TELEGRAM_BOT_TOKEN is not configured" };
+  }
+
+  const doFetch = options?.fetchImpl ?? fetch;
+  try {
+    const res = await doFetch(
+      `https://api.telegram.org/bot${token}/${method}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        redirect: "error",
+        signal: AbortSignal.timeout(options?.timeoutMs ?? 12_000),
+      }
+    );
+
+    const json = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      result?: T;
+      description?: string;
+    } | null;
+
+    if (res.ok && json?.ok) {
+      return { ok: true, result: json.result };
+    }
+
+    const desc = json?.description?.trim() || `HTTP ${res.status}`;
+    return {
+      ok: false,
+      description: desc,
+      error: redactTelegramToken(desc),
+    };
+  } catch (err) {
+    const msg =
+      err instanceof Error ? err.message : `Telegram ${method} failed`;
+    return { ok: false, error: redactTelegramToken(msg) };
+  }
+}
+
+export async function tgSendMessage(
+  chatId: number | string,
+  htmlText: string,
+  extra?: {
+    reply_markup?: InlineKeyboardMarkup | ReplyKeyboardMarkup;
+    disable_web_page_preview?: boolean;
+  },
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<TelegramMessage>(
+    "sendMessage",
+    {
+      chat_id: chatId,
+      text: htmlText.slice(0, 4096),
+      parse_mode: "HTML",
+      disable_web_page_preview: extra?.disable_web_page_preview ?? true,
+      ...(extra?.reply_markup ? { reply_markup: extra.reply_markup } : {}),
+    },
+    options
+  );
+}
+
+export async function tgEditMessageText(
+  chatId: number | string,
+  messageId: number,
+  htmlText: string,
+  extra?: {
+    reply_markup?: InlineKeyboardMarkup;
+    disable_web_page_preview?: boolean;
+  },
+  options?: TelegramApiOptions
+) {
+  const res = await callTelegramApi<TelegramMessage | boolean>(
+    "editMessageText",
+    {
+      chat_id: chatId,
+      message_id: messageId,
+      text: htmlText.slice(0, 4096),
+      parse_mode: "HTML",
+      disable_web_page_preview: extra?.disable_web_page_preview ?? true,
+      ...(extra?.reply_markup ? { reply_markup: extra.reply_markup } : {}),
+    },
+    options
+  );
+
+  if (
+    !res.ok &&
+    res.description?.toLowerCase().includes("message is not modified")
+  ) {
+    return { ok: true };
+  }
+  return res;
+}
+
+export async function tgAnswerCallbackQuery(
+  callbackQueryId: string,
+  text?: string,
+  showAlert = false,
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<boolean>(
+    "answerCallbackQuery",
+    {
+      callback_query_id: callbackQueryId,
+      ...(text ? { text: text.slice(0, 200) } : {}),
+      ...(showAlert ? { show_alert: true } : {}),
+    },
+    options
+  );
+}
+
+export async function tgSendPhotoBuffer(
+  chatId: number | string,
+  pngBuffer: Buffer,
+  filename: string,
+  caption?: string,
+  replyMarkup?: InlineKeyboardMarkup,
+  options?: TelegramApiOptions
+): Promise<{ ok: boolean; result?: TelegramMessage; error?: string }> {
+  const token = getBotToken();
+  if (!token) {
+    return { ok: false, error: "TELEGRAM_BOT_TOKEN is not configured" };
+  }
+
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append(
+    "photo",
+    new Blob([new Uint8Array(pngBuffer)], { type: "image/png" }),
+    filename
+  );
+  if (caption) {
+    form.append("caption", caption.slice(0, 1024));
+    form.append("parse_mode", "HTML");
+  }
+  if (replyMarkup) {
+    form.append("reply_markup", JSON.stringify(replyMarkup));
+  }
+
+  const doFetch = options?.fetchImpl ?? fetch;
+  try {
+    const res = await doFetch(
+      `https://api.telegram.org/bot${token}/sendPhoto`,
+      {
+        method: "POST",
+        body: form,
+        redirect: "error",
+        signal: AbortSignal.timeout(options?.timeoutMs ?? 15_000),
+      }
+    );
+
+    const json = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      result?: TelegramMessage;
+      description?: string;
+    } | null;
+
+    if (res.ok && json?.ok) {
+      return { ok: true, result: json.result };
+    }
+
+    const desc = json?.description?.trim() || `HTTP ${res.status}`;
+    return { ok: false, error: redactTelegramToken(desc) };
+  } catch (err) {
+    const msg =
+      err instanceof Error ? err.message : "Telegram sendPhoto failed";
+    return { ok: false, error: redactTelegramToken(msg) };
+  }
+}
+
+export async function tgSetMyCommands(
+  commands: BotCommand[],
+  languageCode?: string,
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<boolean>(
+    "setMyCommands",
+    {
+      commands,
+      ...(languageCode ? { language_code: languageCode } : {}),
+    },
+    options
+  );
+}
+
+export async function tgSetWebhook(
+  url: string,
+  secretToken: string,
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<boolean>(
+    "setWebhook",
+    {
+      url,
+      secret_token: secretToken,
+      allowed_updates: ["message", "callback_query"],
+    },
+    options
+  );
+}
+
+export async function tgDeleteWebhook(
+  dropPendingUpdates = false,
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<boolean>(
+    "deleteWebhook",
+    { drop_pending_updates: dropPendingUpdates },
+    options
+  );
+}
+
+export async function tgGetWebhookInfo(options?: TelegramApiOptions) {
+  return callTelegramApi<{
+    url: string;
+    has_custom_certificate: boolean;
+    pending_update_count: number;
+    last_error_date?: number;
+    last_error_message?: string;
+  }>("getWebhookInfo", {}, options);
+}
+
+export async function tgGetMe(options?: TelegramApiOptions) {
+  return callTelegramApi<TelegramUser>("getMe", {}, options);
+}
+
+export async function tgGetUpdates(
+  offset?: number,
+  timeoutSeconds = 25,
+  options?: TelegramApiOptions
+) {
+  return callTelegramApi<TelegramUpdate[]>(
+    "getUpdates",
+    {
+      ...(offset !== undefined ? { offset } : {}),
+      timeout: timeoutSeconds,
+      allowed_updates: ["message", "callback_query"],
+    },
+    {
+      ...options,
+      timeoutMs: (timeoutSeconds + 10) * 1000,
+    }
+  );
+}
