@@ -23,7 +23,6 @@ import {
   Copy,
   FilmStrip,
   Gift,
-  GlobeHemisphereWest,
   Headset,
   ImageSquare,
   Key,
@@ -44,10 +43,12 @@ import {
 import { useTranslations } from "next-intl";
 import { BrandLogo } from "@/components/BrandLogo";
 import { BrandMark } from "@/components/BrandMark";
+import { LocaleFlag } from "@/components/LocaleFlag";
 import { NetworkIcon } from "@/components/NetworkIcon";
 import { ProductArtwork } from "@/components/ProductArtwork";
 import { useTheme } from "@/components/ThemeProvider";
 import { usePathname, useRouter } from "@/i18n/navigation";
+import { LOCALE_META } from "@/i18n/routing";
 import type { ProductWithStock } from "@/lib/catalog";
 import { formatPriceUsdt } from "@/lib/format";
 import {
@@ -161,10 +162,6 @@ interface TelegramMiniAppProps {
 
 const BEARER_STORAGE_KEY = "grenshop_tma_bearer";
 const TMA_PER_PAGE = 12;
-const MINI_APP_LOCALES = [
-  { code: "en", label: "English", short: "EN" },
-  { code: "pt-BR", label: "Português (BR)", short: "PT" },
-] as const;
 
 function formatCountdown(expiresAtIso: string, nowMs: number): string | null {
   const diffSec = Math.floor((new Date(expiresAtIso).getTime() - nowMs) / 1000);
@@ -1024,6 +1021,9 @@ export function TelegramMiniApp({
 
   const botHandle = getPublicTelegramBotHandle();
   const supportHandle = getPublicTelegramSupportHandle();
+  const activeLocaleMeta =
+    LOCALE_META.find((l) => l.code === locale) ??
+    LOCALE_META.find((l) => l.code === "en")!;
 
   return (
     <div className="min-h-[var(--tg-viewport-stable-height,100dvh)] w-full overflow-x-clip bg-[var(--bg)] text-[var(--ink)] flex flex-col">
@@ -1092,27 +1092,24 @@ export function TelegramMiniApp({
                 type="button"
                 aria-haspopup="menu"
                 aria-expanded={langMenuOpen}
-                aria-label="Language"
+                aria-label={`Language: ${activeLocaleMeta.nativeLabel}`}
                 onClick={() => {
                   tmaHaptic("tap");
                   setLangMenuOpen((v) => !v);
                 }}
-                className="min-h-9 px-2 inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white cursor-pointer"
+                className="min-h-9 px-2 inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white cursor-pointer"
               >
-                <GlobeHemisphereWest size={14} aria-hidden="true" />
-                <span>
-                  {MINI_APP_LOCALES.find((l) => l.code === locale)?.short ??
-                    "EN"}
-                </span>
+                <LocaleFlag locale={activeLocaleMeta.code} />
+                <span dir="ltr">{activeLocaleMeta.shortLabel}</span>
                 <CaretDown size={11} weight="bold" aria-hidden="true" />
               </button>
 
               {langMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-1.5 w-44 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 z-40"
+                  className="absolute end-0 mt-1.5 w-56 max-h-72 overflow-y-auto no-scrollbar rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 z-40"
                 >
-                  {MINI_APP_LOCALES.map((item) => {
+                  {LOCALE_META.map((item) => {
                     const active = item.code === locale;
                     return (
                       <button
@@ -1133,10 +1130,21 @@ export function TelegramMiniApp({
                             : "text-[var(--ink)] hover:bg-[var(--bg)]"
                         }`}
                       >
-                        <span>{item.label}</span>
-                        {active && (
-                          <Check size={13} weight="bold" aria-hidden="true" />
-                        )}
+                        <span className="flex items-center gap-2 min-w-0">
+                          <LocaleFlag locale={item.code} />
+                          <span className="truncate">{item.nativeLabel}</span>
+                        </span>
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            dir="ltr"
+                            className="font-mono-code text-[10px] text-[var(--ink-muted)]"
+                          >
+                            {item.shortLabel}
+                          </span>
+                          {active && (
+                            <Check size={13} weight="bold" aria-hidden="true" />
+                          )}
+                        </span>
                       </button>
                     );
                   })}
@@ -1832,7 +1840,7 @@ export function TelegramMiniApp({
               <MagnifyingGlass
                 size={16}
                 weight="bold"
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ink-muted)]"
+                className="absolute start-3 top-1/2 -translate-y-1/2 text-[var(--ink-muted)]"
                 aria-hidden="true"
               />
               <input
@@ -1843,7 +1851,7 @@ export function TelegramMiniApp({
                   setCurrentPage(1);
                 }}
                 placeholder={t("searchPlaceholder")}
-                className="w-full min-h-11 pl-9 pr-9 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm text-[var(--ink)]"
+                className="w-full min-h-11 ps-9 pe-9 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm text-[var(--ink)]"
               />
               {searchQuery && (
                 <button
@@ -1853,7 +1861,7 @@ export function TelegramMiniApp({
                     setSearchQuery("");
                     setCurrentPage(1);
                   }}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                  className="absolute end-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
                 >
                   <X size={15} weight="bold" aria-hidden="true" />
                 </button>

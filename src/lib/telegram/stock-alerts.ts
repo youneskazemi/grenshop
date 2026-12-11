@@ -14,10 +14,204 @@ import {
   tgSendMessage,
 } from "@/lib/telegram/api";
 import { getTelegramBotConfig } from "@/lib/telegram/config";
+import { type BotLocale, normalizeBotLocale } from "@/lib/telegram/i18n";
 import {
   escapeTelegramHtml,
   isTelegramBotConfigured,
 } from "@/lib/telegram/notify";
+
+interface StockAlertCopy {
+  backInStockHeader: string;
+  backInStockDmHeader: string;
+  newProductHeader: string;
+  stockAddedHeader: string;
+  addedLabel: string;
+  currentStockLabel: string;
+  availableText: string;
+  priceLabel: string;
+  buyNow: string;
+  viewBtn: string;
+  viewProductBtn: string;
+  muteAlerts: string;
+  browseShop: string;
+  digestHeader: (n: number) => string;
+  moreItems: (n: number) => string;
+  newWord: string;
+  leftWord: string;
+  openWord: string;
+  announcementHeader: (isPreview: boolean) => string;
+}
+
+const STOCK_ALERT_COPY: Record<BotLocale, StockAlertCopy> = {
+  en: {
+    backInStockHeader: "🔥 <b>Back in Stock!</b>",
+    backInStockDmHeader: "🔔 <b>Back in Stock Alert!</b>",
+    newProductHeader: "🆕 <b>New Product Available!</b>",
+    stockAddedHeader: "📦 <b>Stock Added</b>",
+    addedLabel: "Added",
+    currentStockLabel: "Current stock",
+    availableText: "Available",
+    priceLabel: "Price",
+    buyNow: "🛒 Buy Now",
+    viewBtn: "🔎 View",
+    viewProductBtn: "🔎 View Product",
+    muteAlerts: "🔕 Mute Alerts",
+    browseShop: "🛍 Browse Shop",
+    digestHeader: (n) => `📢 <b>Catalog Stock Update (${n} items)</b>`,
+    moreItems: (n) => `<i>...and ${n} more item(s).</i>`,
+    newWord: "New",
+    leftWord: "left",
+    openWord: "Open",
+    announcementHeader: (p) => `📣 <b>GrenShop Announcement${p ? " (Preview)" : ""}</b>`,
+  },
+  "pt-BR": {
+    backInStockHeader: "🔥 <b>De Volta ao Estoque!</b>",
+    backInStockDmHeader: "🔔 <b>Produto Disponivel Novamente!</b>",
+    newProductHeader: "🆕 <b>Novo Produto Disponivel!</b>",
+    stockAddedHeader: "📦 <b>Estoque Adicionado</b>",
+    addedLabel: "Adicionado",
+    currentStockLabel: "Estoque atual",
+    availableText: "Disponivel",
+    priceLabel: "Preco",
+    buyNow: "🛒 Comprar Agora",
+    viewBtn: "🔎 Ver",
+    viewProductBtn: "🔎 Ver Produto",
+    muteAlerts: "🔕 Silenciar Alertas",
+    browseShop: "🛍 Explorar Loja",
+    digestHeader: (n) => `📢 <b>Atualizacao de Estoque (${n} itens)</b>`,
+    moreItems: (n) => `<i>...e mais ${n} item(ns).</i>`,
+    newWord: "Novo",
+    leftWord: "rest.",
+    openWord: "Disp.",
+    announcementHeader: (p) => `📣 <b>Comunicado GrenShop${p ? " (Previa)" : ""}</b>`,
+  },
+  vi: {
+    backInStockHeader: "🔥 <b>Đã có hàng lại!</b>",
+    backInStockDmHeader: "🔔 <b>Thông báo có hàng lại!</b>",
+    newProductHeader: "🆕 <b>Sản phẩm mới!</b>",
+    stockAddedHeader: "📦 <b>Đã bổ sung kho</b>",
+    addedLabel: "Đã thêm",
+    currentStockLabel: "Tồn kho hiện tại",
+    availableText: "Sẵn hàng",
+    priceLabel: "Giá",
+    buyNow: "🛒 Mua ngay",
+    viewBtn: "🔎 Xem",
+    viewProductBtn: "🔎 Xem sản phẩm",
+    muteAlerts: "🔕 Tắt thông báo",
+    browseShop: "🛍 Xem cửa hàng",
+    digestHeader: (n) => `📢 <b>Cập nhật kho hàng (${n} sản phẩm)</b>`,
+    moreItems: (n) => `<i>...và ${n} sản phẩm khác.</i>`,
+    newWord: "Mới",
+    leftWord: "còn",
+    openWord: "Sẵn",
+    announcementHeader: (p) => `📣 <b>Thông báo GrenShop${p ? " (Xem trước)" : ""}</b>`,
+  },
+  zh: {
+    backInStockHeader: "🔥 <b>补货上架！</b>",
+    backInStockDmHeader: "🔔 <b>到货提醒！</b>",
+    newProductHeader: "🆕 <b>新品上线！</b>",
+    stockAddedHeader: "📦 <b>库存已补充</b>",
+    addedLabel: "新增",
+    currentStockLabel: "当前库存",
+    availableText: "现货",
+    priceLabel: "价格",
+    buyNow: "🛒 立即购买",
+    viewBtn: "🔎 查看",
+    viewProductBtn: "🔎 查看商品",
+    muteAlerts: "🔕 静音提醒",
+    browseShop: "🛍 浏览商店",
+    digestHeader: (n) => `📢 <b>目录库存更新 (${n} 件商品)</b>`,
+    moreItems: (n) => `<i>...另有 ${n} 件商品。</i>`,
+    newWord: "新品",
+    leftWord: "余",
+    openWord: "现货",
+    announcementHeader: (p) => `📣 <b>GrenShop 公告${p ? " (预览)" : ""}</b>`,
+  },
+  ru: {
+    backInStockHeader: "🔥 <b>Снова в наличии!</b>",
+    backInStockDmHeader: "🔔 <b>Товар снова в наличии!</b>",
+    newProductHeader: "🆕 <b>Новый товар!</b>",
+    stockAddedHeader: "📦 <b>Пополнение склада</b>",
+    addedLabel: "Добавлено",
+    currentStockLabel: "Текущий остаток",
+    availableText: "В наличии",
+    priceLabel: "Цена",
+    buyNow: "🛒 Купить сейчас",
+    viewBtn: "🔎 Открыть",
+    viewProductBtn: "🔎 К товару",
+    muteAlerts: "🔕 Откл. оповещения",
+    browseShop: "🛍 В магазин",
+    digestHeader: (n) => `📢 <b>Обновление каталога (${n} поз.)</b>`,
+    moreItems: (n) => `<i>...и ещё ${n} товар(ов).</i>`,
+    newWord: "Новинка",
+    leftWord: "ост.",
+    openWord: "Доступно",
+    announcementHeader: (p) => `📣 <b>Объявление GrenShop${p ? " (Превью)" : ""}</b>`,
+  },
+  ko: {
+    backInStockHeader: "🔥 <b>재입고 알림!</b>",
+    backInStockDmHeader: "🔔 <b>재입고 알림!</b>",
+    newProductHeader: "🆕 <b>신상품 등록!</b>",
+    stockAddedHeader: "📦 <b>재고 추가됨</b>",
+    addedLabel: "추가 수량",
+    currentStockLabel: "현재 재고",
+    availableText: "이용 가능",
+    priceLabel: "가격",
+    buyNow: "🛒 바로 구매",
+    viewBtn: "🔎 보기",
+    viewProductBtn: "🔎 상품 보기",
+    muteAlerts: "🔕 알림 끄기",
+    browseShop: "🛍 상점 보기",
+    digestHeader: (n) => `📢 <b>카탈로그 재고 업데이트 (${n}개)</b>`,
+    moreItems: (n) => `<i>...외 ${n}개 상품.</i>`,
+    newWord: "신규",
+    leftWord: "남음",
+    openWord: "가능",
+    announcementHeader: (p) => `📣 <b>GrenShop 공지${p ? " (미리보기)" : ""}</b>`,
+  },
+  fa: {
+    backInStockHeader: "🔥 <b>دوباره موجود شد!</b>",
+    backInStockDmHeader: "🔔 <b>اعلان موجود شدن محصول!</b>",
+    newProductHeader: "🆕 <b>محصول جدید اضافه شد!</b>",
+    stockAddedHeader: "📦 <b>افزایش موجودی</b>",
+    addedLabel: "اضافه شده",
+    currentStockLabel: "موجودی فعلی",
+    availableText: "موجود",
+    priceLabel: "قیمت",
+    buyNow: "🛒 خرید فوری",
+    viewBtn: "🔎 مشاهده",
+    viewProductBtn: "🔎 مشاهده محصول",
+    muteAlerts: "🔕 بی‌صدا کردن اعلان‌ها",
+    browseShop: "🛍 مشاهده فروشگاه",
+    digestHeader: (n) => `📢 <b>به‌روزرسانی موجودی (${n} محصول)</b>`,
+    moreItems: (n) => `<i>...و ${n} محصول دیگر.</i>`,
+    newWord: "جدید",
+    leftWord: "عدد",
+    openWord: "موجود",
+    announcementHeader: (p) => `📣 <b>اطلاعیه GrenShop${p ? " (پیش‌نمایش)" : ""}</b>`,
+  },
+  hi: {
+    backInStockHeader: "🔥 <b>फिर से स्टॉक में!</b>",
+    backInStockDmHeader: "🔔 <b>बैक इन स्टॉक अलर्ट!</b>",
+    newProductHeader: "🆕 <b>नया उत्पाद उपलब्ध!</b>",
+    stockAddedHeader: "📦 <b>स्टॉक जोड़ा गया</b>",
+    addedLabel: "जोड़ा गया",
+    currentStockLabel: "वर्तमान स्टॉक",
+    availableText: "उपलब्ध",
+    priceLabel: "कीमत",
+    buyNow: "🛒 अभी खरीदें",
+    viewBtn: "🔎 देखें",
+    viewProductBtn: "🔎 उत्पाद देखें",
+    muteAlerts: "🔕 अलर्ट बंद करें",
+    browseShop: "🛍 दुकान देखें",
+    digestHeader: (n) => `📢 <b>कैटलॉग स्टॉक अपडेट (${n} आइटम)</b>`,
+    moreItems: (n) => `<i>...और ${n} अन्य आइटम।</i>`,
+    newWord: "नया",
+    leftWord: "शेष",
+    openWord: "उपलब्ध",
+    announcementHeader: (p) => `📣 <b>GrenShop सूचना${p ? " (पूर्वावलोकन)" : ""}</b>`,
+  },
+};
 
 export const DEFAULT_STOCK_ALERTS_MIN_ADDED = 1;
 export const DEFAULT_STOCK_ALERTS_COOLDOWN_MINUTES = 10;
@@ -125,62 +319,48 @@ export function computeStockDiffEvents(
 
 export function formatBotStockAlert(
   event: StockAlertEvent,
-  locale: "en" | "pt-BR" = "en"
+  locale: BotLocale = "en"
 ): {
   text: string;
   buttons: InlineKeyboardButton[][];
 } {
   const isPt = locale === "pt-BR";
+  const c = STOCK_ALERT_COPY[locale] ?? STOCK_ALERT_COPY.en;
   const rawTitle = isPt ? event.titlePt || event.titleEn : event.titleEn;
   const title = cleanProductTitle(rawTitle);
   const priceText = formatPriceUsdt(event.priceCents);
 
-  const header = isPt
-    ? event.kind === "back_in_stock"
-      ? "🔥 <b>De Volta ao Estoque!</b>"
+  const header =
+    event.kind === "back_in_stock"
+      ? c.backInStockHeader
       : event.kind === "new_product"
-        ? "🆕 <b>Novo Produto Disponivel!</b>"
-        : "📦 <b>Estoque Adicionado</b>"
-    : event.kind === "back_in_stock"
-      ? "🔥 <b>Back in Stock!</b>"
-      : event.kind === "new_product"
-        ? "🆕 <b>New Product Available!</b>"
-        : "📦 <b>Stock Added</b>";
+        ? c.newProductHeader
+        : c.stockAddedHeader;
 
-  const lines = isPt
-    ? [
-        header,
-        `<b>${escapeTelegramHtml(title)}</b>`,
-        ...(event.added !== null && event.kind !== "new_product"
-          ? [`➕ Adicionado: <b>${event.added}</b>`]
-          : []),
-        `📦 Estoque atual: <b>${event.currentStock !== null ? event.currentStock : "Disponivel"}</b>`,
-        `💰 Preco: <b>${escapeTelegramHtml(priceText)}</b>`,
-      ]
-    : [
-        header,
-        `<b>${escapeTelegramHtml(title)}</b>`,
-        ...(event.added !== null && event.kind !== "new_product"
-          ? [`➕ Added: <b>${event.added}</b>`]
-          : []),
-        `📦 Current stock: <b>${event.currentStock !== null ? event.currentStock : "Available"}</b>`,
-        `💰 Price: <b>${escapeTelegramHtml(priceText)}</b>`,
-      ];
+  const lines = [
+    header,
+    `<b>${escapeTelegramHtml(title)}</b>`,
+    ...(event.added !== null && event.kind !== "new_product"
+      ? [`➕ ${c.addedLabel}: <b>${event.added}</b>`]
+      : []),
+    `📦 ${c.currentStockLabel}: <b>${event.currentStock !== null ? event.currentStock : c.availableText}</b>`,
+    `💰 ${c.priceLabel}: <b>${escapeTelegramHtml(priceText)}</b>`,
+  ];
 
   const buttons: InlineKeyboardButton[][] = [
     [
       {
-        text: isPt ? "🛒 Comprar Agora" : "🛒 Buy Now",
+        text: c.buyNow,
         callback_data: `b:${event.productId}`,
       },
       {
-        text: isPt ? "🔎 Ver" : "🔎 View",
+        text: c.viewBtn,
         callback_data: `p:${event.productId}`,
       },
     ],
     [
       {
-        text: isPt ? "🔕 Silenciar Alertas" : "🔕 Mute Alerts",
+        text: c.muteAlerts,
         callback_data: "sa:off",
       },
     ],
@@ -194,21 +374,17 @@ export function formatBotStockAlert(
 
 export function formatBotDigestAlert(
   events: StockAlertEvent[],
-  locale: "en" | "pt-BR" = "en"
+  locale: BotLocale = "en"
 ): {
   text: string;
   buttons: InlineKeyboardButton[][];
 } {
   const isPt = locale === "pt-BR";
+  const c = STOCK_ALERT_COPY[locale] ?? STOCK_ALERT_COPY.en;
   const shown = events.slice(0, 12);
   const remaining = events.length - shown.length;
 
-  const lines: string[] = [
-    isPt
-      ? `📢 <b>Atualizacao de Estoque (${events.length} itens)</b>`
-      : `📢 <b>Catalog Stock Update (${events.length} items)</b>`,
-    "",
-  ];
+  const lines: string[] = [c.digestHeader(events.length), ""];
 
   for (const e of shown) {
     const rawTitle = isPt ? e.titlePt || e.titleEn : e.titleEn;
@@ -216,17 +392,11 @@ export function formatBotDigestAlert(
     const shortTitle = title.length > 48 ? `${title.slice(0, 45)}...` : title;
     const price = formatPriceUsdt(e.priceCents);
     const delta =
-      e.added !== null && e.kind !== "new_product"
-        ? `+${e.added}`
-        : isPt
-          ? "Novo"
-          : "New";
+      e.added !== null && e.kind !== "new_product" ? `+${e.added}` : c.newWord;
     const stock =
       e.currentStock !== null
-        ? `${e.currentStock} ${isPt ? "rest." : "left"}`
-        : isPt
-          ? "Disp."
-          : "Open";
+        ? `${e.currentStock} ${c.leftWord}`
+        : c.openWord;
     lines.push(
       `• <b>${escapeTelegramHtml(shortTitle)}</b> — ${delta} (${stock}) · <b>${escapeTelegramHtml(price)}</b>`
     );
@@ -234,21 +404,17 @@ export function formatBotDigestAlert(
 
   if (remaining > 0) {
     lines.push("");
-    lines.push(
-      isPt
-        ? `<i>...e mais ${remaining} item(ns).</i>`
-        : `<i>...and ${remaining} more item(s).</i>`
-    );
+    lines.push(c.moreItems(remaining));
   }
 
   const buttons: InlineKeyboardButton[][] = [
     [
       {
-        text: isPt ? "🛍 Explorar Loja" : "🛍 Browse Shop",
+        text: c.browseShop,
         callback_data: "m:shop",
       },
       {
-        text: isPt ? "🔕 Silenciar Alertas" : "🔕 Mute Alerts",
+        text: c.muteAlerts,
         callback_data: "sa:off",
       },
     ],
@@ -262,40 +428,33 @@ export function formatBotDigestAlert(
 
 export function formatUserBackInStockDm(
   event: StockAlertEvent,
-  locale: "en" | "pt-BR"
+  locale: BotLocale
 ): {
   text: string;
   buttons: InlineKeyboardButton[][];
 } {
   const isPt = locale === "pt-BR";
+  const c = STOCK_ALERT_COPY[locale] ?? STOCK_ALERT_COPY.en;
   const rawTitle = isPt ? event.titlePt || event.titleEn : event.titleEn;
   const title = cleanProductTitle(rawTitle);
   const priceText = formatPriceUsdt(event.priceCents);
 
-  const lines = isPt
-    ? [
-        `🔔 <b>Produto Disponivel Novamente!</b>`,
-        ``,
-        `📦 <b>${escapeTelegramHtml(title)}</b>`,
-        `📦 Estoque atual: <b>${event.currentStock !== null ? event.currentStock : "Disponivel"}</b>`,
-        `💰 Preco: <b>${escapeTelegramHtml(priceText)}</b>`,
-      ]
-    : [
-        `🔔 <b>Back in Stock Alert!</b>`,
-        ``,
-        `📦 <b>${escapeTelegramHtml(title)}</b>`,
-        `📦 Current stock: <b>${event.currentStock !== null ? event.currentStock : "Available"}</b>`,
-        `💰 Price: <b>${escapeTelegramHtml(priceText)}</b>`,
-      ];
+  const lines = [
+    c.backInStockDmHeader,
+    ``,
+    `📦 <b>${escapeTelegramHtml(title)}</b>`,
+    `📦 ${c.currentStockLabel}: <b>${event.currentStock !== null ? event.currentStock : c.availableText}</b>`,
+    `💰 ${c.priceLabel}: <b>${escapeTelegramHtml(priceText)}</b>`,
+  ];
 
   const buttons: InlineKeyboardButton[][] = [
     [
       {
-        text: isPt ? "🛒 Comprar Agora" : "🛒 Buy Now",
+        text: c.buyNow,
         callback_data: `b:${event.productId}`,
       },
       {
-        text: isPt ? "🔎 Ver Produto" : "🔎 View Product",
+        text: c.viewProductBtn,
         callback_data: `p:${event.productId}`,
       },
     ],
@@ -327,7 +486,7 @@ export async function isSubscribedToRestock(
 export async function subscribeToRestock(
   telegramId: string,
   productId: string,
-  locale: "en" | "pt-BR"
+  locale: BotLocale
 ): Promise<void> {
   const [existing] = await db
     .select({ id: productRestockSubscriptions.id })
@@ -474,7 +633,7 @@ export async function dispatchStockAlertEvents(
       if (!ev) continue;
       const msg = formatUserBackInStockDm(
         ev,
-        sub.locale === "pt-BR" ? "pt-BR" : "en"
+        normalizeBotLocale(sub.locale)
       );
       const res = await tgSendMessage(
         sub.telegramId,
@@ -549,8 +708,7 @@ export async function dispatchStockAlertEvents(
     const paceBroadcast = !opts?.fetchImpl && recipients.length > 20;
 
     for (const recipient of recipients) {
-      const locale: "en" | "pt-BR" =
-        recipient.locale === "pt-BR" ? "pt-BR" : "en";
+      const locale = normalizeBotLocale(recipient.locale);
       const remaining = eligible.filter(
         (ev) => !notifiedPairs.has(`${recipient.telegramId}:${ev.productId}`)
       );
@@ -719,23 +877,22 @@ export async function sendBotAnnouncementBroadcast(params: {
     };
   }
 
-  const formatCard = (locale: "en" | "pt-BR", isPreview: boolean) => {
+  const formatCard = (locale: BotLocale, isPreview: boolean) => {
     const isPt = locale === "pt-BR";
+    const c = STOCK_ALERT_COPY[locale] ?? STOCK_ALERT_COPY.en;
     const body = isPt ? textPt || textEn : textEn;
-    const header = isPt
-      ? `📣 <b>Comunicado GrenShop${isPreview ? " (Previa)" : ""}</b>`
-      : `📣 <b>GrenShop Announcement${isPreview ? " (Preview)" : ""}</b>`;
+    const header = c.announcementHeader(isPreview);
 
     return {
       html: `${header}\n\n${escapeTelegramHtml(body)}`,
       buttons: [
         [
           {
-            text: isPt ? "🛍 Explorar Loja" : "🛍 Browse Shop",
+            text: c.browseShop,
             callback_data: "m:shop",
           },
           {
-            text: isPt ? "🔕 Silenciar Alertas" : "🔕 Mute Alerts",
+            text: c.muteAlerts,
             callback_data: "sa:off",
           },
         ],
@@ -799,7 +956,7 @@ export async function sendBotAnnouncementBroadcast(params: {
   const pace = !params.opts?.fetchImpl && recipients.length > 20;
 
   for (const r of recipients) {
-    const locale: "en" | "pt-BR" = r.locale === "pt-BR" ? "pt-BR" : "en";
+    const locale = normalizeBotLocale(r.locale);
     const card = formatCard(locale, false);
     const res = await tgSendMessage(
       r.telegramId,

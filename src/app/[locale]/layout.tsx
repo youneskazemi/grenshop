@@ -5,7 +5,7 @@ import { JetBrains_Mono, Manrope, Sora } from "next/font/google";
 import { notFound } from "next/navigation";
 import { StorefrontShell } from "@/components/StorefrontShell";
 import { ThemeProvider } from "@/components/ThemeProvider";
-import { routing } from "@/i18n/routing";
+import { getLocaleDir, routing } from "@/i18n/routing";
 import { getServerSession } from "@/lib/auth";
 import { getUserWalletBalance } from "@/lib/wallet/service";
 import "../globals.css";
@@ -46,10 +46,9 @@ export async function generateMetadata({
     description: t("description"),
     alternates: {
       canonical: `${baseUrl}/${locale}`,
-      languages: {
-        en: `${baseUrl}/en`,
-        "pt-BR": `${baseUrl}/pt-BR`,
-      },
+      languages: Object.fromEntries(
+        routing.locales.map((l) => [l, `${baseUrl}/${l}`])
+      ),
     },
   };
 }
@@ -90,6 +89,7 @@ export default async function LocaleLayout({
   return (
     <html
       lang={locale}
+      dir={getLocaleDir(locale)}
       suppressHydrationWarning
       className={`dark ${sora.variable} ${manrope.variable} ${jetbrainsMono.variable}`}
     >

@@ -1,4 +1,5 @@
 import { pool } from "../src/db";
+import { LOCALE_META } from "../src/i18n/routing";
 import {
   getCatalogFeedConfig,
   syncConfiguredCatalogFeed,
@@ -34,8 +35,11 @@ async function main() {
   }
 
   await tgDeleteWebhook(false);
-  await tgSetMyCommands(getBotCommands("en"));
-  await tgSetMyCommands(getBotCommands("pt-BR"), "pt");
+  await Promise.all(
+    LOCALE_META.map((item) =>
+      tgSetMyCommands(getBotCommands(item.code), item.tgLangCode)
+    )
+  );
 
   const me = await tgGetMe();
   const handle = me.result?.username ? `@${me.result.username}` : "GrenShop Bot";

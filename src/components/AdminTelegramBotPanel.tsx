@@ -9,11 +9,12 @@ import {
   Robot,
 } from "@phosphor-icons/react";
 import { useTranslations } from "next-intl";
+import { type AppLocale, isAppLocale, LOCALE_META } from "@/i18n/routing";
 
 interface BotSettingsDTO {
   botEnabled: boolean;
   supportUsername: string;
-  defaultLocale: "en" | "pt-BR";
+  defaultLocale: AppLocale;
   welcomeMessageEn: string | null;
   welcomeMessagePt: string | null;
   maintenanceMessageEn: string | null;
@@ -81,7 +82,7 @@ export function AdminTelegramBotPanel() {
   // Settings form state
   const [botEnabled, setBotEnabled] = useState(true);
   const [supportUsername, setSupportUsername] = useState("GrenShopSupport");
-  const [defaultLocale, setDefaultLocale] = useState<"en" | "pt-BR">("en");
+  const [defaultLocale, setDefaultLocale] = useState<AppLocale>("en");
   const [welcomeEn, setWelcomeEn] = useState("");
   const [welcomePt, setWelcomePt] = useState("");
   const [maintenanceEn, setMaintenanceEn] = useState("");
@@ -577,15 +578,18 @@ export function AdminTelegramBotPanel() {
               <select
                 id="tg-default-locale"
                 value={defaultLocale}
-                onChange={(e) =>
-                  setDefaultLocale(
-                    e.target.value === "pt-BR" ? "pt-BR" : "en"
-                  )
-                }
+                onChange={(e) => {
+                  if (isAppLocale(e.target.value)) {
+                    setDefaultLocale(e.target.value);
+                  }
+                }}
                 className="w-full min-h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs font-semibold text-[var(--ink)]"
               >
-                <option value="en">English (en)</option>
-                <option value="pt-BR">Portugues (pt-BR)</option>
+                {LOCALE_META.map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {item.flagEmoji} {item.nativeLabel} ({item.code})
+                  </option>
+                ))}
               </select>
             </div>
 

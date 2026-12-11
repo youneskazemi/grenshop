@@ -1,6 +1,6 @@
 # GrenShop
 
-GrenShop is a digital subscriptions, AI tool credits, and account keys storefront with admin-configurable crypto checkout (defaulting to `USDT` and `USDC` on `BEP20`), a built-in customer USDT wallet, bilingual UI (`en` and `pt-BR`), and an operations admin console.
+GrenShop is a digital subscriptions, AI tool credits, and account keys storefront with admin-configurable crypto checkout (defaulting to `USDT` and `USDC` on `BEP20`), a built-in customer USDT wallet, an eight-language UI, and an operations admin console.
 
 GrenShop operates as an independent digital reseller and is not affiliated with, endorsed by, or sponsored by any third-party AI or SaaS providers listed in the catalog.
 
@@ -12,8 +12,8 @@ GrenShop operates as an independent digital reseller and is not affiliated with,
 - **Authentication and Order Tracking:** Passwordless Google OAuth and Telegram Login Widget via Better Auth (with account linking), plus guest order lookup by Order ID and delivery email.
 - **Admin Console (`/[locale]/admin`):** Role-gated via `ADMIN_EMAILS` and `ADMIN_TELEGRAM_IDS`. Includes a manual fulfillment queue with one-click order-to-wallet refunds, digital code inventory management, live catalog feed sync/import, bulk catalog filtering/multi-select/editing, wallet credit/debit controls, Canboso supplier controls, Crypto Networks management (add presets/custom coins, enable/disable, edit, remove), a dedicated **Telegram Bot** settings tab (live user/subscriber stats, webhook/command sync, maintenance mode, welcome banners, support handle, extra admin IDs, stock-alert & DM notification toggles, and announcement broadcasts), and **Channel Automation** (multi-channel scheduler, up to 10,000 bulk CSV/JSON queued posts, rich photo/video/document attachments & live post preview, multi-button CTA builder, live product price/stock templates with bot deep links, OOS auto-skip, and automatic daily product spotlights).
 - **Canboso Supplier API Integration:** Supports all 3 Canboso Buyer API v2.3.0 product types (`account`, `slot` / `slot_chatgpt_business`, and `upgrade_account`), configurable retail markup % (default 35%) + minimum profit floor (default $0.50) with per-product `priceLocked` protection, two-phase idempotent fulfillment (`Idempotency-Key`), supplier order status sync, live USD supplier balance + configurable low-balance alerts, and a `429 Retry-After` rate-limit circuit breaker.
-- **Telegram Bot, Mini App & Proactive Notifications:** Bilingual (`en` and `pt-BR`) Telegram bot (`@grenshopify_bot`) plus native mobile-first **Telegram Mini App (`/[locale]/tg`)** with official `initData` HMAC auto-sign-in, Shop / Wallet / Orders bottom navigation, compact Wallet & dynamic crypto QR checkout, direct **In-Bot Live Stock & Restock Alerts** (with retail prices, added quantities, min-added threshold, per-product cooldown, >5-item digest, and `/alerts` mute/unmute toggle), opt-in **"Notify Me"** back-in-stock alerts on sold-out items, `/admin` supplier controls, `@GrenShopSupport` direct support link, proactive admin alerts, and buyer DMs on delivery, top-ups, and refunds.
-- **Internationalization and Theming:** `next-intl` routing for English (`en`) and Brazilian Portuguese (`pt-BR`) with a scalable language dropdown and light/dark themes.
+- **Telegram Bot, Mini App & Proactive Notifications:** Eight-language Telegram bot (`@grenshopify_bot`) plus native mobile-first **Telegram Mini App (`/[locale]/tg`)** with official `initData` HMAC auto-sign-in, Shop / Wallet / Orders bottom navigation, compact Wallet & dynamic crypto QR checkout, direct **In-Bot Live Stock & Restock Alerts** (with retail prices, added quantities, min-added threshold, per-product cooldown, >5-item digest, and `/alerts` mute/unmute toggle), opt-in **"Notify Me"** back-in-stock alerts on sold-out items, `/admin` supplier controls, `@GrenShopSupport` direct support link, proactive admin alerts, and buyer DMs on delivery, top-ups, and refunds.
+- **Internationalization and Theming:** The storefront and Telegram Mini App use `next-intl` routing, a language picker, and light and dark themes. Persian uses right-to-left layout.
 
 ## Tech Stack
 
@@ -21,7 +21,7 @@ GrenShop operates as an independent digital reseller and is not affiliated with,
 - **Styling:** Tailwind CSS v4
 - **Database:** PostgreSQL 17, Drizzle ORM (`drizzle-orm`, `drizzle-kit`)
 - **Authentication:** Better Auth (Google OAuth and custom Telegram login)
-- **Localization:** `next-intl` (`en`, `pt-BR`)
+- **Localization:** `next-intl` supports English (`en`, default), Vietnamese (`vi`), Simplified Chinese (`zh`), Russian (`ru`), Korean (`ko`), Persian (`fa`), Hindi (`hi`), and Brazilian Portuguese (`pt-BR`).
 - **Payments:** NOWPayments API and local Sandbox provider
 
 ## Local Development Setup
@@ -135,7 +135,7 @@ src/
     telegram/            Telegram Bot API client, bilingual i18n, bot router, user/session helpers, and DM alerts
     fulfillment/         Local code-pool, Canboso API fulfillment, and manual dispatch helpers
     *.ts                 Auth, catalog metadata/sync/import, admin bulk helpers, formatting
-messages/                Translation dictionaries (en.json, pt-BR.json)
+messages/                Translation dictionaries for all eight locales
 public/brands/           Static SVG brand marks
 scripts/
   dev.mjs                Unified local launcher (Next.js dev + Telegram bot poller)

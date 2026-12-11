@@ -64,6 +64,9 @@ import {
   type BotLocale,
   COLLECTION_ICONS,
   getBotDict,
+  isBotLocale,
+  matchReplyButton,
+  normalizeBotLocale,
   SUPPORTED_BOT_LOCALES,
 } from "@/lib/telegram/i18n";
 import {
@@ -169,6 +172,23 @@ function isPublicButtonUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+function buildLanguageKeyboard(
+  activeLocale: BotLocale,
+  backLabel: string
+): InlineKeyboardButton[][] {
+  const rows: InlineKeyboardButton[][] = [];
+  for (let i = 0; i < SUPPORTED_BOT_LOCALES.length; i += 2) {
+    rows.push(
+      SUPPORTED_BOT_LOCALES.slice(i, i + 2).map((item) => ({
+        text: item.code === activeLocale ? `✅ ${item.label}` : item.label,
+        callback_data: `lg:${item.code}`,
+      }))
+    );
+  }
+  rows.push([{ text: backLabel, callback_data: "m:home" }]);
+  return rows;
 }
 
 function buildReplyKeyboard(locale: BotLocale): ReplyKeyboardMarkup {
@@ -1589,9 +1609,10 @@ async function handleTextMessage(
     getBotSession(String(tgUser.id), tgUser.language_code),
     getTelegramBotConfig(),
   ]);
-  const locale: BotLocale = session.locale === "pt-BR" ? "pt-BR" : "en";
+  const locale = normalizeBotLocale(session.locale, botConfig.defaultLocale);
   const d = getBotDict(locale);
   const text = rawText.trim();
+  const replyAction = matchReplyButton(text);
   const telegramId = String(tgUser.id);
   const isAdmin =
     dbUser.role === "admin" ||
@@ -1661,12 +1682,12 @@ async function handleTextMessage(
     });
   }
 
-  if (text === "/shop" || text === "🛍 Shop" || text === "🛍 Loja") {
+  if (text === "/shop" || replyAction === "shop") {
     await resetBotWizard(telegramId);
     return renderCollectionsMenu({ chatId, locale, opts });
   }
 
-  if (text.startsWith("/search") || text === "🔎 Search" || text === "🔎 Buscar") {
+  if (text.startsWith("/search") || replyAction === "search") {
     const inlineQuery = text.startsWith("/search")
       ? text.slice(7).trim()
       : "";
@@ -1713,43 +1734,23 @@ async function handleTextMessage(
     );
   }
 
-  if (text === "/wallet" || text === "💰 Wallet" || text === "💰 Carteira") {
+  if (text === "/wallet" || replyAction === "wallet") {
     await resetBotWizard(telegramId);
     return renderWalletView({ chatId, userId: dbUser.id, locale, opts });
   }
 
-  if (
-    text === "/orders" ||
-    text === "📦 My Orders" ||
-    text === "📦 Meus Pedidos"
-  ) {
+  if (text === "/orders" || replyAction === "orders") {
     await resetBotWizard(telegramId);
     return renderOrdersList({ chatId, userId: dbUser.id, locale, opts });
   }
 
-  if (
-    text === "/lang" ||
-    text === "🌐 Language" ||
-    text === "🌐 Idioma" ||
-    text === "🌐 EN / PT-BR"
-  ) {
-    const langRows: InlineKeyboardButton[][] = [];
-    for (let i = 0; i < SUPPORTED_BOT_LOCALES.length; i += 2) {
-      langRows.push(
-        SUPPORTED_BOT_LOCALES.slice(i, i + 2).map((item) => ({
-          text: item.code === locale ? `✅ ${item.label}` : item.label,
-          callback_data: `lg:${item.code}`,
-        }))
-      );
-    }
-    langRows.push([{ text: d.btnBackHome, callback_data: "m:home" }]);
-
+  if (text === "/lang" || replyAction === "lang") {
     return tgSendMessage(
       chatId,
       d.langPrompt,
       {
         reply_markup: {
-          inline_keyboard: langRows,
+          inline_keyboard: buildLanguageKeyboard(locale, d.btnBackHome),
         },
       },
       opts
@@ -1777,7 +1778,7 @@ async function handleTextMessage(
     );
   }
 
-  if (text === "/help" || text === "💬 Support" || text === "💬 Suporte") {
+  if (text === "/help" || replyAction === "support") {
     const supportUsername = botConfig.supportUsername;
     return tgSendMessage(
       chatId,
@@ -2027,7 +2028,7 @@ async function handleCallbackQuery(
     getBotSession(telegramId, cb.from.language_code),
     getTelegramBotConfig(),
   ]);
-  const locale: BotLocale = session.locale === "pt-BR" ? "pt-BR" : "en";
+  const locale = normalizeBotLocale(session.locale, botConfig.defaultLocale);
   const d = getBotDict(locale);
   const isAdmin =
     dbUser.role === "admin" ||
@@ -2156,13 +2157,7 @@ async function handleCallbackQuery(
       messageId,
       d.langPrompt,
       {
-        inline_keyboard: [
-          [
-            { text: "🇺🇸 English", callback_data: "lg:en" },
-            { text: "🇧🇷 Português (BR)", callback_data: "lg:pt-BR" },
-          ],
-          [{ text: d.btnBackHome, callback_data: "m:home" }],
-        ],
+        inline_keyboard: buildLanguageKeyboard(locale, d.btnBackHome),
       },
       opts
     );
@@ -2192,24 +2187,27 @@ async function handleCallbackQuery(
     );
   }
 
-  if (data === "lg:en" || data === "lg:pt-BR") {
-    const nextLocale: BotLocale = data === "lg:pt-BR" ? "pt-BR" : "en";
-    await updateBotSession(telegramId, { locale: nextLocale });
-    const nextDict = getBotDict(nextLocale);
-    await tgSendMessage(
-      chatId,
-      nextDict.langSaved,
-      { reply_markup: buildReplyKeyboard(nextLocale) },
-      opts
-    );
-    return renderHome({
-      chatId,
-      telegramId,
-      userId: dbUser.id,
-      locale: nextLocale,
-      stockAlertsOptIn: session.stockAlertsOptIn,
-      opts,
-    });
+  if (data.startsWith("lg:")) {
+    const candidate = data.slice(3);
+    if (isBotLocale(candidate)) {
+      const nextLocale = candidate;
+      await updateBotSession(telegramId, { locale: nextLocale });
+      const nextDict = getBotDict(nextLocale);
+      await tgSendMessage(
+        chatId,
+        nextDict.langSaved,
+        { reply_markup: buildReplyKeyboard(nextLocale) },
+        opts
+      );
+      return renderHome({
+        chatId,
+        telegramId,
+        userId: dbUser.id,
+        locale: nextLocale,
+        stockAlertsOptIn: session.stockAlertsOptIn,
+        opts,
+      });
+    }
   }
 
   // Collections & brand filters

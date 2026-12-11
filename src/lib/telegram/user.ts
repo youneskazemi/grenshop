@@ -10,7 +10,7 @@ import {
 import { isAdminTelegramId } from "@/lib/telegram-auth";
 import type { TelegramUser } from "@/lib/telegram/api";
 import { getTelegramBotConfig } from "@/lib/telegram/config";
-import type { BotLocale } from "@/lib/telegram/i18n";
+import { type BotLocale, normalizeBotLocale } from "@/lib/telegram/i18n";
 
 export async function ensureTelegramUser(tgUser: TelegramUser) {
   const telegramId = String(tgUser.id);
@@ -100,12 +100,10 @@ export async function getBotSession(
   }
 
   const cfg = await getTelegramBotConfig().catch(() => null);
-  const langLower = tgLanguageCode?.toLowerCase() ?? "";
-  const initialLocale: BotLocale = langLower.startsWith("pt")
-    ? "pt-BR"
-    : langLower.startsWith("en")
-      ? "en"
-      : (cfg?.defaultLocale ?? "en");
+  const initialLocale: BotLocale = normalizeBotLocale(
+    tgLanguageCode,
+    cfg?.defaultLocale ?? "en"
+  );
 
   const [created] = await db
     .insert(telegramBotSessions)

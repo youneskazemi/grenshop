@@ -58,6 +58,14 @@ import {
   verifyTelegramLogin,
   verifyTelegramWebAppInitData,
 } from "../src/lib/telegram-auth";
+import { getLocaleDir, routing } from "../src/i18n/routing";
+import {
+  getBotCommands,
+  getBotDict,
+  matchReplyButton,
+  normalizeBotLocale,
+  SUPPORTED_BOT_LOCALES,
+} from "../src/lib/telegram/i18n";
 import { verifyTelegramWebhookSecret } from "../src/lib/telegram/api";
 import { handleTelegramUpdate } from "../src/lib/telegram/bot";
 import {
@@ -3068,8 +3076,34 @@ async function runTests() {
       .where(eq(user.telegramId, String(tmaUserIdNum)));
   }
 
+  // 17. Multi-language routing & Telegram bot localization (8 languages)
+  assert.equal(routing.locales.length, 8, "Should support all 8 locales");
+  assert.equal(getLocaleDir("fa"), "rtl", "Persian locale must use RTL");
+  assert.equal(getLocaleDir("en"), "ltr", "English locale must use LTR");
+  assert.deepEqual(
+    SUPPORTED_BOT_LOCALES.map((l) => l.code),
+    ["vi", "en", "zh", "ru", "ko", "fa", "hi", "pt-BR"],
+    "Bot locales should match exact 4x2 grid order"
+  );
+  for (const loc of SUPPORTED_BOT_LOCALES) {
+    const dict = getBotDict(loc.code);
+    assert.ok(dict.replyShop && dict.replyLang && dict.langSaved);
+    assert.equal(matchReplyButton(dict.replyShop), "shop");
+    assert.equal(matchReplyButton(dict.replyLang), "lang");
+    assert.ok(getBotCommands(loc.code).length >= 8);
+  }
+  assert.equal(matchReplyButton("🌐 EN / PT-BR"), "lang");
+  assert.equal(normalizeBotLocale("vi"), "vi");
+  assert.equal(normalizeBotLocale("zh-hans"), "zh");
+  assert.equal(normalizeBotLocale("ru-RU"), "ru");
+  assert.equal(normalizeBotLocale("ko"), "ko");
+  assert.equal(normalizeBotLocale("fa"), "fa");
+  assert.equal(normalizeBotLocale("hi"), "hi");
+  assert.equal(normalizeBotLocale("pt-br"), "pt-BR");
+  assert.equal(normalizeBotLocale("unknown", "fa"), "fa");
+
   console.log(
-    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata, wallet, Canboso integration, Telegram alerts, bot settings & broadcasts, channel automation & 10k scheduler, Telegram Mini App initData & Bearer auth, dynamic payment methods)."
+    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata, wallet, Canboso integration, Telegram alerts, bot settings & broadcasts, channel automation & 10k scheduler, Telegram Mini App initData & Bearer auth, dynamic payment methods, 8-language i18n)."
   );
   } finally {
     if (prevTelegramBotToken !== undefined) {

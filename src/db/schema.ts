@@ -7,6 +7,7 @@ import {
   jsonb,
   index,
 } from "drizzle-orm/pg-core";
+import type { AppLocale } from "@/i18n/routing";
 
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
@@ -374,7 +375,7 @@ export const telegramBotSessions = pgTable(
   "telegram_bot_sessions",
   {
     telegramId: text("telegram_id").primaryKey(),
-    locale: text("locale").$type<"en" | "pt-BR">().notNull().default("en"),
+    locale: text("locale").$type<AppLocale>().notNull().default("en"),
     contactEmail: text("contact_email"),
     stockAlertsOptIn: boolean("stock_alerts_opt_in").notNull().default(true),
     step: text("step").notNull().default("idle"),
@@ -395,7 +396,7 @@ export const productRestockSubscriptions = pgTable(
       .notNull()
       .references(() => products.id, { onDelete: "cascade" }),
     telegramId: text("telegram_id").notNull(),
-    locale: text("locale").$type<"en" | "pt-BR">().notNull().default("en"),
+    locale: text("locale").$type<AppLocale>().notNull().default("en"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (table) => [
@@ -409,7 +410,7 @@ export const telegramBotConfig = pgTable("telegram_bot_config", {
   botEnabled: boolean("bot_enabled").notNull().default(true),
   supportUsername: text("support_username"),
   defaultLocale: text("default_locale")
-    .$type<"en" | "pt-BR">()
+    .$type<AppLocale>()
     .notNull()
     .default("en"),
   welcomeMessageEn: text("welcome_message_en"),
@@ -480,7 +481,7 @@ export const telegramChannels = pgTable("telegram_channels", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   chatId: text("chat_id").notNull().unique(),
-  locale: text("locale").$type<"en" | "pt-BR">().notNull().default("en"),
+  locale: text("locale").$type<AppLocale>().notNull().default("en"),
   timezone: text("timezone").notNull().default("UTC"),
   enabled: boolean("enabled").notNull().default(true),
   slotTimes: jsonb("slot_times")

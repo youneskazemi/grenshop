@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { LOCALE_META } from "@/i18n/routing";
 import { getServerSession } from "@/lib/auth";
 import { saveStockAlertSettings } from "@/lib/catalog-sync";
 import {
@@ -55,7 +56,7 @@ const TelegramAdminActionSchema = z.discriminatedUnion("action", [
     action: z.literal("save_config"),
     botEnabled: z.boolean(),
     supportUsername: z.string().max(120).optional().nullable(),
-    defaultLocale: z.enum(["en", "pt-BR"]),
+    defaultLocale: z.enum(["en", "pt-BR", "vi", "zh", "ru", "ko", "fa", "hi"]),
     welcomeMessageEn: z.string().max(600).optional().nullable(),
     welcomeMessagePt: z.string().max(600).optional().nullable(),
     maintenanceMessageEn: z.string().max(600).optional().nullable(),
@@ -230,18 +231,23 @@ export async function POST(request: NextRequest) {
   }
 
   if (data.action === "sync_commands") {
-    const enRes = await tgSetMyCommands(getBotCommands("en"));
-    const ptRes = await tgSetMyCommands(getBotCommands("pt-BR"), "pt");
-    if (!enRes.ok) {
+    const results = await Promise.all(
+      LOCALE_META.map((item) =>
+        tgSetMyCommands(getBotCommands(item.code), item.tgLangCode)
+      )
+    );
+    const enRes = results[LOCALE_META.findIndex((m) => m.code === "en")];
+    if (!enRes?.ok) {
       return NextResponse.json(
-        { error: enRes.error || "Failed to sync bot commands" },
+        { error: enRes?.error || "Failed to sync bot commands" },
         { status: 400 }
       );
     }
     return NextResponse.json({
       ok: true,
-      enSynced: enRes.ok,
-      ptSynced: ptRes.ok,
+      syncedLocales: LOCALE_META.filter((_, idx) => results[idx]?.ok).map(
+        (m) => m.code
+      ),
     });
   }
 
@@ -266,8 +272,11 @@ export async function POST(request: NextRequest) {
 
     const webhookUrl = `${appUrl}/api/telegram/webhook`;
     const whRes = await tgSetWebhook(webhookUrl, secret);
-    await tgSetMyCommands(getBotCommands("en"));
-    await tgSetMyCommands(getBotCommands("pt-BR"), "pt");
+    await Promise.all(
+      LOCALE_META.map((item) =>
+        tgSetMyCommands(getBotCommands(item.code), item.tgLangCode)
+      )
+    );
 
     if (!whRes.ok) {
       return NextResponse.json(

@@ -13,9 +13,11 @@ import {
 } from "@phosphor-icons/react";
 import { useTranslations } from "next-intl";
 import { Link, usePathname, useRouter } from "@/i18n/navigation";
+import { LOCALE_META } from "@/i18n/routing";
 import { authClient } from "@/lib/auth-client";
 import { formatPriceUsdt } from "@/lib/format";
 import { BrandLogo } from "./BrandLogo";
+import { LocaleFlag } from "./LocaleFlag";
 import { useTheme } from "./ThemeProvider";
 
 interface SiteHeaderProps {
@@ -36,59 +38,6 @@ function formatUserLabel(user: NonNullable<SiteHeaderProps["sessionUser"]>) {
   }
   return user.email;
 }
-
-function LocaleFlag({ locale }: { locale: "en" | "pt-BR" }) {
-  if (locale === "pt-BR") {
-    return (
-      <svg
-        viewBox="0 0 24 16"
-        className="w-4 h-3 rounded-[2px] shrink-0 overflow-hidden border border-white/15"
-        aria-hidden="true"
-      >
-        <rect width="24" height="16" fill="#009C3B" />
-        <polygon points="12,2 21.5,8 12,14 2.5,8" fill="#FFDF00" />
-        <circle cx="12" cy="8" r="3.6" fill="#002776" />
-        <path
-          d="M8.7 7.6c2-.9 4.6-.7 6.5.5"
-          fill="none"
-          stroke="#FFFFFF"
-          strokeWidth="0.7"
-          strokeLinecap="round"
-        />
-      </svg>
-    );
-  }
-
-  return (
-    <svg
-      viewBox="0 0 24 16"
-      className="w-4 h-3 rounded-[2px] shrink-0 overflow-hidden border border-white/15"
-      aria-hidden="true"
-    >
-      <rect width="24" height="16" fill="#FFFFFF" />
-      <rect y="0" width="24" height="2.3" fill="#B22234" />
-      <rect y="4.6" width="24" height="2.3" fill="#B22234" />
-      <rect y="9.2" width="24" height="2.3" fill="#B22234" />
-      <rect y="13.7" width="24" height="2.3" fill="#B22234" />
-      <rect width="10.5" height="9.2" fill="#3C3B6E" />
-      <circle cx="3" cy="2.6" r="0.65" fill="#FFFFFF" />
-      <circle cx="6.2" cy="2.6" r="0.65" fill="#FFFFFF" />
-      <circle cx="4.6" cy="4.6" r="0.65" fill="#FFFFFF" />
-      <circle cx="7.8" cy="4.6" r="0.65" fill="#FFFFFF" />
-      <circle cx="3" cy="6.6" r="0.65" fill="#FFFFFF" />
-      <circle cx="6.2" cy="6.6" r="0.65" fill="#FFFFFF" />
-    </svg>
-  );
-}
-
-const LOCALE_OPTIONS = [
-  { code: "en" as const, shortLabel: "EN", nativeLabel: "English" },
-  {
-    code: "pt-BR" as const,
-    shortLabel: "PT-BR",
-    nativeLabel: "Português (Brasil)",
-  },
-];
 
 function LanguageDropdown({
   locale,
@@ -128,7 +77,8 @@ function LanguageDropdown({
   }, [open]);
 
   const activeLocale =
-    LOCALE_OPTIONS.find((opt) => opt.code === locale) ?? LOCALE_OPTIONS[0];
+    LOCALE_META.find((opt) => opt.code === locale) ??
+    LOCALE_META.find((opt) => opt.code === "en")!;
 
   return (
     <div ref={containerRef} className="relative">
@@ -156,11 +106,11 @@ function LanguageDropdown({
         <div
           role="menu"
           aria-label="Language"
-          className={`absolute top-full mt-1.5 min-w-52 rounded-xl border border-[#374151] bg-[#111827] p-1.5 z-50 ${
-            align === "right" ? "right-0" : "left-0"
+          className={`absolute top-full mt-1.5 w-56 max-h-80 overflow-y-auto no-scrollbar rounded-xl border border-[#374151] bg-[#111827] p-1.5 z-50 ${
+            align === "right" ? "end-0" : "start-0"
           }`}
         >
-          {LOCALE_OPTIONS.map((opt) => {
+          {LOCALE_META.map((opt) => {
             const isSelected = opt.code === activeLocale.code;
             return (
               <Link
@@ -169,7 +119,7 @@ function LanguageDropdown({
                 locale={opt.code}
                 role="menuitem"
                 onClick={() => setOpen(false)}
-                className={`min-h-11 px-2.5 py-2 rounded-lg flex items-center justify-between gap-3 text-xs transition-colors ${
+                className={`min-h-10 px-2.5 py-2 rounded-lg flex items-center justify-between gap-3 text-xs transition-colors ${
                   isSelected
                     ? "bg-[#7C3AED] text-white font-semibold"
                     : "text-gray-200 hover:bg-[#1F2937] hover:text-white"
@@ -181,6 +131,7 @@ function LanguageDropdown({
                 </span>
                 <span className="flex items-center gap-1.5 shrink-0">
                   <span
+                    dir="ltr"
                     className={`font-mono-code text-[11px] ${
                       isSelected ? "text-white/85" : "text-gray-400"
                     }`}

@@ -1,13 +1,14 @@
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { telegramBotConfig } from "@/db/schema";
+import { type BotLocale, normalizeBotLocale } from "@/lib/telegram/i18n";
 
 export const TELEGRAM_BOT_CONFIG_ID = "default";
 
 export interface TelegramBotSettings {
   botEnabled: boolean;
   supportUsername: string;
-  defaultLocale: "en" | "pt-BR";
+  defaultLocale: BotLocale;
   welcomeMessageEn: string | null;
   welcomeMessagePt: string | null;
   maintenanceMessageEn: string | null;
@@ -35,7 +36,7 @@ export interface TelegramBotSettings {
 export type SaveTelegramBotConfigInput = Partial<{
   botEnabled: boolean;
   supportUsername: string | null;
-  defaultLocale: "en" | "pt-BR";
+  defaultLocale: BotLocale;
   welcomeMessageEn: string | null;
   welcomeMessagePt: string | null;
   maintenanceMessageEn: string | null;
@@ -120,7 +121,7 @@ function mapConfigRowToSettings(
     botEnabled: row?.botEnabled ?? true,
     supportUsername:
       row?.supportUsername?.trim() || getEnvDefaultSupportUsername(),
-    defaultLocale: row?.defaultLocale === "pt-BR" ? "pt-BR" : "en",
+    defaultLocale: normalizeBotLocale(row?.defaultLocale, "en"),
     welcomeMessageEn: row?.welcomeMessageEn ?? null,
     welcomeMessagePt: row?.welcomeMessagePt ?? null,
     maintenanceMessageEn: row?.maintenanceMessageEn ?? null,
@@ -204,8 +205,10 @@ export async function saveTelegramBotConfig(
   const nextValues = {
     botEnabled: patch.botEnabled ?? existing?.botEnabled ?? true,
     supportUsername: nextSupport,
-    defaultLocale:
-      patch.defaultLocale ?? existing?.defaultLocale ?? ("en" as const),
+    defaultLocale: normalizeBotLocale(
+      patch.defaultLocale ?? existing?.defaultLocale,
+      "en"
+    ),
     welcomeMessageEn: nextWelcomeEn,
     welcomeMessagePt: nextWelcomePt,
     maintenanceMessageEn: nextMaintEn,
