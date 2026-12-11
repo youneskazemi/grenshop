@@ -18,6 +18,7 @@ import {
 import { verifyLiveStockForCheckout } from "@/lib/catalog-sync";
 import { fulfillCanbosoOrder } from "@/lib/fulfillment/canboso";
 import { formatCentsToUsdt, getPaymentProvider } from "@/lib/payments";
+import { resolveEnabledPaymentMethod } from "@/lib/payments/methods";
 import type { WebhookEvent } from "@/lib/payments/types";
 import { validateOrderSupplierInputs } from "@/lib/suppliers/canboso";
 import {
@@ -168,7 +169,9 @@ export async function adjustUserWalletBalance(params: {
 export async function createWalletTopup(params: {
   userId: string;
   amountCents: number;
-  network: UsdtNetwork;
+  paymentMethodId?: string;
+  token?: string;
+  network?: UsdtNetwork;
   customerEmail: string;
   idempotencyKey?: string;
 }) {
@@ -195,6 +198,18 @@ export async function createWalletTopup(params: {
     return existing;
   }
 
+  const paymentMethod = await resolveEnabledPaymentMethod({
+    paymentMethodId: params.paymentMethodId,
+    token: params.token,
+    network: params.network,
+  });
+  if (!paymentMethod) {
+    throw new WalletError(
+      400,
+      "Selected payment token or network is currently unavailable"
+    );
+  }
+
   const topupId = crypto.randomUUID();
   const referenceNumber = generateTopupReference();
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
@@ -203,7 +218,9 @@ export async function createWalletTopup(params: {
     orderId: topupId,
     orderNumber: referenceNumber,
     amountCents: params.amountCents,
-    network: params.network,
+    token: paymentMethod.token,
+    network: paymentMethod.network,
+    nowpaymentsCurrency: paymentMethod.nowpaymentsCurrency,
     customerEmail: params.customerEmail,
     description: `GrenShop Wallet Top-Up (${referenceNumber})`,
     ipnCallbackUrl: `${appUrl}/api/webhooks/payments`,
@@ -216,8 +233,8 @@ export async function createWalletTopup(params: {
       referenceNumber,
       userId: params.userId,
       amountCents: params.amountCents,
-      currency: "USDT",
-      network: params.network,
+      currency: paymentMethod.token,
+      network: paymentMethod.network,
       paymentProvider: payment.provider,
       providerPaymentId: payment.providerPaymentId,
       payAddress: payment.payAddress,
@@ -246,11 +263,12 @@ export async function processWalletTopupWebhookEvent(event: WebhookEvent): Promi
           reference_number: string;
           user_id: string;
           amount_cents: number;
+          currency: string;
           network: UsdtNetwork;
           status: PaymentStatus;
           credited_at: Date | null;
         }>(
-          sql`SELECT id, reference_number, user_id, amount_cents, network, status, credited_at
+          sql`SELECT id, reference_number, user_id, amount_cents, currency, network, status, credited_at
               FROM wallet_topups
               WHERE id = ${event.orderId}
               FOR UPDATE`
@@ -261,11 +279,12 @@ export async function processWalletTopupWebhookEvent(event: WebhookEvent): Promi
             reference_number: string;
             user_id: string;
             amount_cents: number;
+            currency: string;
             network: UsdtNetwork;
             status: PaymentStatus;
             credited_at: Date | null;
           }>(
-            sql`SELECT id, reference_number, user_id, amount_cents, network, status, credited_at
+            sql`SELECT id, reference_number, user_id, amount_cents, currency, network, status, credited_at
                 FROM wallet_topups
                 WHERE provider_payment_id = ${event.providerPaymentId}
                 FOR UPDATE`
@@ -323,7 +342,7 @@ export async function processWalletTopupWebhookEvent(event: WebhookEvent): Promi
           amountCents: topup.amount_cents,
           balanceAfterCents,
           topupId: topup.id,
-          note: `USDT ${topup.network} top-up (${topup.reference_number})`,
+          note: `${topup.currency} ${topup.network} top-up (${topup.reference_number})`,
           idempotencyKey: creditKey,
         });
       }
@@ -376,15 +395,16 @@ export async function processWalletTopupWebhookEvent(event: WebhookEvent): Promi
     void notifyUserTelegramByUserId(
       txRes.userId,
       [
-        `💰 <b>Wallet Top-Up Confirmed</b>`,
-        `Credited: <b>+${formatCentsToUsdt(txRes.creditedAmountCents!)} USDT</b> (${escapeTelegramHtml(txRes.referenceNumber ?? "")})`,
-        txRes.balanceAfterCents !== undefined
-          ? `New balance: <b>${formatCentsToUsdt(txRes.balanceAfterCents)} USDT</b>`
-          : null,
-        `<a href="${escapeTelegramHtml(walletUrl)}">Open GrenShop Wallet</a>`,
-      ]
-        .filter(Boolean)
-        .join("\n")
+      `💰 <b>Wallet Top-Up Confirmed</b>`,
+      `Credited: <b>+${formatCentsToUsdt(txRes.creditedAmountCents!)} USDT</b> (${escapeTelegramHtml(txRes.referenceNumber ?? "")})`,
+      txRes.balanceAfterCents !== undefined
+        ? `New balance: <b>${formatCentsToUsdt(txRes.balanceAfterCents)} USDT</b>`
+        : null,
+      `<a href="${escapeTelegramHtml(walletUrl)}">Open GrenShop Wallet</a>`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
+      { category: "wallet" }
     ).catch(() => {});
   }
 
@@ -601,7 +621,8 @@ export async function createAndPayOrderWithWallet(params: {
         `✅ <b>Order ${escapeTelegramHtml(txResult.order.orderNumber)} Delivered</b>`,
         `Item: ${escapeTelegramHtml(activeProduct.titleEn)} (x${params.quantity})`,
         `<a href="${escapeTelegramHtml(checkoutUrl)}">Open your code vault</a>`,
-      ].join("\n")
+      ].join("\n"),
+      { category: "delivery" }
     ).catch(() => {});
   } else if (txResult.order.fulfillmentStatus === "manual_pending") {
     const adminUrl = `${getPublicAppUrl()}/en/admin`;
@@ -611,7 +632,8 @@ export async function createAndPayOrderWithWallet(params: {
         `Order: <code>${escapeTelegramHtml(txResult.order.orderNumber)}</code>`,
         `Item: ${escapeTelegramHtml(activeProduct.titleEn)} (x${params.quantity})`,
         `<a href="${escapeTelegramHtml(adminUrl)}">Open Fulfillment Queue</a>`,
-      ].join("\n")
+      ].join("\n"),
+      { category: "manual_order" }
     ).catch(() => {});
   }
 
@@ -773,15 +795,16 @@ export async function refundOrderToWallet(params: {
     void notifyUserTelegramByUserId(
       txRes.targetUserId,
       [
-        `↩️ <b>Order ${escapeTelegramHtml(txRes.orderNumber ?? "")} Refunded to Wallet</b>`,
-        `Credited: <b>+${formatCentsToUsdt(txRes.refundedCents)} USDT</b>`,
-        txRes.balanceAfterCents !== undefined
-          ? `New balance: <b>${formatCentsToUsdt(txRes.balanceAfterCents)} USDT</b>`
-          : null,
-        `<a href="${escapeTelegramHtml(walletUrl)}">Open GrenShop Wallet</a>`,
-      ]
-        .filter(Boolean)
-        .join("\n")
+      `↩️ <b>Order ${escapeTelegramHtml(txRes.orderNumber ?? "")} Refunded to Wallet</b>`,
+      `Credited: <b>+${formatCentsToUsdt(txRes.refundedCents)} USDT</b>`,
+      txRes.balanceAfterCents !== undefined
+        ? `New balance: <b>${formatCentsToUsdt(txRes.balanceAfterCents)} USDT</b>`
+        : null,
+      `<a href="${escapeTelegramHtml(walletUrl)}">Open GrenShop Wallet</a>`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
+      { category: "wallet" }
     ).catch(() => {});
   }
 

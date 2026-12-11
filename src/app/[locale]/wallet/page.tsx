@@ -4,6 +4,7 @@ import { WalletClient } from "@/components/WalletClient";
 import { Link } from "@/i18n/navigation";
 import { getServerSession } from "@/lib/auth";
 import { getActivePaymentProviderName } from "@/lib/payments";
+import { listEnabledPaymentMethods } from "@/lib/payments/methods";
 import { getUserWalletSummary } from "@/lib/wallet/service";
 
 export const dynamic = "force-dynamic";
@@ -39,7 +40,10 @@ export default async function WalletPage({
     );
   }
 
-  const summary = await getUserWalletSummary(session.user.id);
+  const [summary, paymentMethods] = await Promise.all([
+    getUserWalletSummary(session.user.id),
+    listEnabledPaymentMethods(),
+  ]);
   const latestPending = summary.topups.find(
     (tp) =>
       tp.status === "pending" && tp.expiresAt.getTime() > Date.now()
@@ -51,6 +55,7 @@ export default async function WalletPage({
           id: latestPending.id,
           referenceNumber: latestPending.referenceNumber,
           amountCents: latestPending.amountCents,
+          currency: latestPending.currency,
           network: latestPending.network,
           payAddress: latestPending.payAddress,
           payAmount: latestPending.payAmount,
@@ -94,6 +99,7 @@ export default async function WalletPage({
           id: tp.id,
           referenceNumber: tp.referenceNumber,
           amountCents: tp.amountCents,
+          currency: tp.currency,
           network: tp.network,
           payAddress: tp.payAddress,
           payAmount: tp.payAmount,
@@ -103,6 +109,7 @@ export default async function WalletPage({
           createdAt: tp.createdAt.toISOString(),
         }))}
         initialActiveInvoice={initialActiveInvoice}
+        paymentMethods={paymentMethods}
         isSandbox={getActivePaymentProviderName() === "sandbox"}
       />
     </div>

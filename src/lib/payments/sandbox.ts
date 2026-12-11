@@ -33,8 +33,21 @@ function deterministicTestAddress(
     .update(`${network}:${orderId}`)
     .digest("hex");
 
-  if (network === "TRC20") {
+  const net = network.trim().toUpperCase();
+  if (net === "TRC20") {
     return `TSandbox${hash.slice(0, 26).toUpperCase()}`;
+  }
+  if (net === "SOL") {
+    return `SoLSandbox${hash.slice(0, 32)}`;
+  }
+  if (net === "TON") {
+    return `UQSandbox${hash.slice(0, 39)}`;
+  }
+  if (net === "BTC") {
+    return `bc1qsandbox${hash.slice(0, 28)}`;
+  }
+  if (net === "LTC") {
+    return `ltc1qsandbox${hash.slice(0, 28)}`;
   }
   return `0x5aNdB0x${hash.slice(0, 33)}`;
 }

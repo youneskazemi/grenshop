@@ -57,6 +57,7 @@ export default async function OrdersPage({
       customerEmail: r.order.customerEmail,
       quantity: r.order.quantity,
       totalPriceCents: r.order.totalPriceCents,
+      currency: r.order.currency,
       network: r.order.network,
       paymentStatus: r.order.paymentStatus,
       fulfillmentStatus: r.order.fulfillmentStatus,

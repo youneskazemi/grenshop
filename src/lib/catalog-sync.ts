@@ -19,6 +19,14 @@ import {
   resolveCanbosoKey,
 } from "@/lib/suppliers/canboso";
 import { DEFAULT_LOW_BALANCE_THRESHOLD_CENTS } from "@/lib/telegram/notify";
+import { saveTelegramBotConfig } from "@/lib/telegram/config";
+import {
+  computeStockDiffEvents,
+  DEFAULT_STOCK_ALERTS_COOLDOWN_MINUTES,
+  DEFAULT_STOCK_ALERTS_MIN_ADDED,
+  dispatchStockAlertEvents,
+  type StockSnapshotRow,
+} from "@/lib/telegram/stock-alerts";
 
 export const CATALOG_FEED_CONFIG_ID = "default";
 
@@ -39,6 +47,10 @@ export interface PublicCatalogFeedConfig {
   liveCheckoutCheck: boolean;
   failClosedOnCheckout: boolean;
   enabled: boolean;
+  stockAlertsEnabled: boolean;
+  stockAlertsChannelId: string | null;
+  stockAlertsMinAdded: number;
+  stockAlertsCooldownMinutes: number;
   lastSyncedAt: string | null;
   lastSyncStatus: "ok" | "error" | null;
   lastSyncError: string | null;
@@ -71,11 +83,21 @@ export interface SaveCanbosoSettingsInput {
   clearCanbosoApiKey?: boolean;
 }
 
+export interface SaveStockAlertSettingsInput {
+  enabled: boolean;
+  minAdded: number;
+  cooldownMinutes: number;
+}
+
 export interface CatalogSyncRunResult {
   synced: boolean;
   skipped?: boolean;
   imported?: number;
   deactivated?: number;
+  alerts?: {
+    botSent: number;
+    dmSent: number;
+  };
 }
 
 type CatalogFeedRow = typeof catalogFeedConfig.$inferSelect;
@@ -106,6 +128,10 @@ export function sanitizeFeedConfig(
       liveCheckoutCheck: true,
       failClosedOnCheckout: false,
       enabled: true,
+      stockAlertsEnabled: true,
+      stockAlertsChannelId: null,
+      stockAlertsMinAdded: DEFAULT_STOCK_ALERTS_MIN_ADDED,
+      stockAlertsCooldownMinutes: DEFAULT_STOCK_ALERTS_COOLDOWN_MINUTES,
       lastSyncedAt: null,
       lastSyncStatus: null,
       lastSyncError: null,
@@ -131,6 +157,10 @@ export function sanitizeFeedConfig(
     liveCheckoutCheck: row.liveCheckoutCheck,
     failClosedOnCheckout: row.failClosedOnCheckout,
     enabled: row.enabled,
+    stockAlertsEnabled: row.stockAlertsEnabled,
+    stockAlertsChannelId: row.stockAlertsChannelId ?? null,
+    stockAlertsMinAdded: row.stockAlertsMinAdded,
+    stockAlertsCooldownMinutes: row.stockAlertsCooldownMinutes,
     lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
     lastSyncStatus: row.lastSyncStatus ?? null,
     lastSyncError: row.lastSyncError ? redactCanbosoSecrets(row.lastSyncError) : null,
@@ -295,6 +325,68 @@ export async function saveCanbosoSettings(
   return saved;
 }
 
+export async function saveStockAlertSettings(
+  input: SaveStockAlertSettingsInput
+): Promise<CatalogFeedRow> {
+  await saveTelegramBotConfig({
+    stockAlertsEnabled: input.enabled,
+    stockAlertsMinAdded: input.minAdded,
+    stockAlertsCooldownMinutes: input.cooldownMinutes,
+  });
+
+  const existing = await getCatalogFeedConfig();
+  const nextMinAdded = Math.max(
+    1,
+    Math.min(10_000, Math.round(input.minAdded || 1))
+  );
+  const nextCooldownMinutes = Math.max(
+    0,
+    Math.min(1440, Math.round(input.cooldownMinutes ?? 0))
+  );
+
+  const now = new Date();
+  const [saved] = await db
+    .insert(catalogFeedConfig)
+    .values({
+      id: CATALOG_FEED_CONFIG_ID,
+      feedUrl:
+        existing?.feedUrl ??
+        `${CANBOSO_BASE_URL}/api/v2/telegram-buyer/products`,
+      authHeaderName: existing?.authHeaderName ?? null,
+      authHeaderValue: existing?.authHeaderValue ?? null,
+      canbosoApiKey: existing?.canbosoApiKey ?? null,
+      markupPercent: existing?.markupPercent ?? DEFAULT_MARKUP_PERCENT,
+      minProfitCents: existing?.minProfitCents ?? DEFAULT_MIN_PROFIT_CENTS,
+      autoFulfillCanboso: existing?.autoFulfillCanboso ?? true,
+      lowBalanceThresholdCents:
+        existing?.lowBalanceThresholdCents ??
+        DEFAULT_LOW_BALANCE_THRESHOLD_CENTS,
+      replaceExisting: existing?.replaceExisting ?? false,
+      syncIntervalSeconds: existing?.syncIntervalSeconds ?? 120,
+      liveCheckoutCheck: existing?.liveCheckoutCheck ?? true,
+      failClosedOnCheckout: existing?.failClosedOnCheckout ?? false,
+      enabled: existing?.enabled ?? true,
+      stockAlertsEnabled: input.enabled,
+      stockAlertsChannelId: null,
+      stockAlertsMinAdded: nextMinAdded,
+      stockAlertsCooldownMinutes: nextCooldownMinutes,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: catalogFeedConfig.id,
+      set: {
+        stockAlertsEnabled: input.enabled,
+        stockAlertsChannelId: null,
+        stockAlertsMinAdded: nextMinAdded,
+        stockAlertsCooldownMinutes: nextCooldownMinutes,
+        updatedAt: now,
+      },
+    })
+    .returning();
+
+  return saved;
+}
+
 export async function recalculateCanbosoPrices(
   markupPercent: number,
   minProfitCents: number
@@ -400,6 +492,21 @@ export async function syncConfiguredCatalogFeed(options?: {
         markupPercent,
         minProfitCents,
       });
+
+      const beforeRows = await db
+        .select({
+          id: products.id,
+          active: products.active,
+          externalStock: products.externalStock,
+        })
+        .from(products);
+      const beforeMap = new Map<string, StockSnapshotRow>(
+        beforeRows.map((r) => [
+          r.id,
+          { id: r.id, active: r.active, stock: r.externalStock },
+        ])
+      );
+
       const result = await upsertImportedProducts(
         items,
         config?.replaceExisting ?? false
@@ -435,10 +542,50 @@ export async function syncConfiguredCatalogFeed(options?: {
           .onConflictDoNothing();
       }
 
+      // Compute & dispatch post-commit restock / back-in-stock alerts for active items
+      let alertSummary: { botSent: number; dmSent: number } | undefined;
+      try {
+        const afterRows = await db
+          .select({
+            id: products.id,
+            slug: products.slug,
+            titleEn: products.titleEn,
+            titlePt: products.titlePt,
+            priceCents: products.priceCents,
+            active: products.active,
+            externalStock: products.externalStock,
+          })
+          .from(products)
+          .where(eq(products.active, true));
+
+        const diffEvents = computeStockDiffEvents(
+          beforeMap,
+          afterRows.map((r) => ({
+            id: r.id,
+            slug: r.slug,
+            titleEn: r.titleEn,
+            titlePt: r.titlePt,
+            priceCents: r.priceCents,
+            active: r.active,
+            stock: r.externalStock,
+          }))
+        );
+        if (diffEvents.length > 0) {
+          const sent = await dispatchStockAlertEvents(diffEvents);
+          alertSummary = {
+            botSent: sent.botSent,
+            dmSent: sent.dmSent,
+          };
+        }
+      } catch (alertErr) {
+        console.error("Post-sync stock alert dispatch error:", alertErr);
+      }
+
       return {
         synced: true,
         imported: result.imported,
         deactivated: result.deactivated,
+        ...(alertSummary ? { alerts: alertSummary } : {}),
       };
     } catch (error) {
       const rawMessage =

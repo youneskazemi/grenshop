@@ -9,12 +9,29 @@ import type {
   WebhookEvent,
 } from "./types";
 
-const NOWPAYMENTS_NETWORK_MAP: Record<UsdtNetwork, string> = {
+const FALLBACK_NOWPAYMENTS_MAP: Record<string, string> = {
+  "USDT:BEP20": "usdtbsc",
+  "USDC:BEP20": "usdcbsc",
+  "USDT:TRC20": "usdttrc20",
+  "USDT:ERC20": "usdterc20",
+  "USDC:ERC20": "usdc",
+  "USDT:POLYGON": "usdtmatic",
+  "USDC:POLYGON": "usdcmatic",
   BEP20: "usdtbsc",
   TRC20: "usdttrc20",
   ERC20: "usdterc20",
   POLYGON: "usdtmatic",
 };
+
+function resolveFallbackCurrency(token: string | undefined, network: string): string {
+  const netUpper = network.trim().toUpperCase();
+  const tokUpper = (token ?? "USDT").trim().toUpperCase();
+  return (
+    FALLBACK_NOWPAYMENTS_MAP[`${tokUpper}:${netUpper}`] ??
+    FALLBACK_NOWPAYMENTS_MAP[netUpper] ??
+    `${tokUpper.toLowerCase()}${netUpper.toLowerCase()}`
+  );
+}
 
 function sortObjectKeysRecursively(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -43,13 +60,32 @@ export function computeNowPaymentsSignature(
     .digest("hex");
 }
 
+function classifyCryptoAmountByPayAmount(
+  payAmount: number,
+  actuallyPaid: number
+): PaymentStatus {
+  if (actuallyPaid <= 0) return "pending";
+  // Allow small 0.5% tolerance on finished payouts for network/precision rounding.
+  if (actuallyPaid < payAmount * 0.995) return "underpaid";
+  if (actuallyPaid > payAmount * 1.01) return "overpaid";
+  return "confirmed";
+}
+
 function mapNowPaymentsStatus(
   rawStatus: string,
   expectedUsd?: number,
+  payAmount?: number,
   actuallyPaid?: number
 ): PaymentStatus {
   const status = rawStatus.toLowerCase();
-  if (status === "finished" || status === "confirmed") {
+  if (status === "finished") {
+    if (
+      typeof payAmount === "number" &&
+      payAmount > 0 &&
+      typeof actuallyPaid === "number"
+    ) {
+      return classifyCryptoAmountByPayAmount(payAmount, actuallyPaid);
+    }
     if (
       typeof expectedUsd === "number" &&
       typeof actuallyPaid === "number" &&
@@ -62,7 +98,13 @@ function mapNowPaymentsStatus(
     }
     return "confirmed";
   }
-  if (status === "confirming" || status === "sending") return "confirming";
+  if (
+    status === "confirming" ||
+    status === "confirmed" ||
+    status === "sending"
+  ) {
+    return "confirming";
+  }
   if (status === "partially_paid") return "underpaid";
   if (status === "expired") return "expired";
   if (status === "failed" || status === "refunded") return "failed";
@@ -101,7 +143,9 @@ export class NowPaymentsProvider implements PaymentProvider {
       body: JSON.stringify({
         price_amount: Number(formatCentsToUsdt(input.amountCents)),
         price_currency: "usd",
-        pay_currency: NOWPAYMENTS_NETWORK_MAP[input.network],
+        pay_currency:
+          input.nowpaymentsCurrency ??
+          resolveFallbackCurrency(input.token, input.network),
         ipn_callback_url: input.ipnCallbackUrl,
         order_id: input.orderId,
         order_description: `${input.orderNumber} - ${input.description}`,
@@ -160,6 +204,10 @@ export class NowPaymentsProvider implements PaymentProvider {
       typeof payload.price_amount === "number"
         ? payload.price_amount
         : Number(payload.price_amount ?? NaN);
+    const payAmount =
+      typeof payload.pay_amount === "number"
+        ? payload.pay_amount
+        : Number(payload.pay_amount ?? NaN);
     const actuallyPaid =
       typeof payload.actually_paid === "number"
         ? payload.actually_paid
@@ -168,8 +216,21 @@ export class NowPaymentsProvider implements PaymentProvider {
     const status = mapNowPaymentsStatus(
       rawStatus,
       Number.isFinite(priceAmount) ? priceAmount : undefined,
+      Number.isFinite(payAmount) ? payAmount : undefined,
       Number.isFinite(actuallyPaid) ? actuallyPaid : undefined
     );
+
+    const receivedCents =
+      Number.isFinite(payAmount) &&
+      payAmount > 0 &&
+      Number.isFinite(priceAmount) &&
+      priceAmount > 0 &&
+      Number.isFinite(actuallyPaid) &&
+      actuallyPaid >= 0
+        ? Math.round((actuallyPaid / payAmount) * priceAmount * 100)
+        : Number.isFinite(actuallyPaid) && actuallyPaid >= 0
+          ? Math.round(actuallyPaid * 100)
+          : undefined;
 
     return {
       provider: "nowpayments",
@@ -181,9 +242,7 @@ export class NowPaymentsProvider implements PaymentProvider {
         ? `np_${payload.payment_id}_${rawStatus}`
         : undefined,
       status,
-      receivedCents: Number.isFinite(actuallyPaid)
-        ? Math.round(actuallyPaid * 100)
-        : undefined,
+      receivedCents,
       rawPayload: payload,
     };
   }

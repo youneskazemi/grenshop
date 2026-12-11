@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
-import { asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
 import { codeInventory, products } from "@/db/schema";
 import { getServerSession } from "@/lib/auth";
+import { dispatchStockAlertEvents } from "@/lib/telegram/stock-alerts";
 
 const AddInventorySchema = z.object({
   productId: z.string().min(1),
@@ -80,6 +81,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const [beforeRow] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(codeInventory)
+      .where(
+        and(
+          eq(codeInventory.productId, product.id),
+          eq(codeInventory.status, "available")
+        )
+      );
+    const beforeAvailable = beforeRow?.count ?? 0;
+
     await db.insert(codeInventory).values(
       codes.map((codeValue) => ({
         id: crypto.randomUUID(),
@@ -88,6 +100,21 @@ export async function POST(request: NextRequest) {
         status: "available" as const,
       }))
     );
+
+    if (product.active) {
+      void dispatchStockAlertEvents([
+        {
+          kind: beforeAvailable <= 0 ? "back_in_stock" : "restocked",
+          productId: product.id,
+          slug: product.slug,
+          titleEn: product.titleEn,
+          titlePt: product.titlePt,
+          priceCents: product.priceCents,
+          added: codes.length,
+          currentStock: beforeAvailable + codes.length,
+        },
+      ]).catch(() => {});
+    }
 
     return NextResponse.json({ ok: true, added: codes.length }, { status: 201 });
   } catch (error) {

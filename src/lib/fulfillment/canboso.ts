@@ -216,7 +216,7 @@ export async function fulfillCanbosoOrder(
           `Item: ${escapeTelegramHtml(purchaseRes.order.productName)} (x${claimed.quantity})`,
           `<a href="${escapeTelegramHtml(checkoutUrl)}">View your delivered item</a>`,
         ].join("\n"),
-        { fetchImpl: options?.fetchImpl }
+        { category: "delivery", fetchImpl: options?.fetchImpl }
       ).catch(() => {});
     }
 
@@ -262,7 +262,7 @@ export async function fulfillCanbosoOrder(
         `Error: ${escapeTelegramHtml(sanitizedError)}`,
         `<a href="${escapeTelegramHtml(adminUrl)}">Review in Admin Queue</a>`,
       ].join("\n"),
-      { fetchImpl: options?.fetchImpl }
+      { category: "supplier_error", fetchImpl: options?.fetchImpl }
     ).catch(() => {});
 
     if (error instanceof CanbosoApiError && error.balanceInfo) {
@@ -390,7 +390,7 @@ export async function syncCanbosoOrderStatus(
             `Supplier order <code>${escapeTelegramHtml(order.supplierOrderCode)}</code> is ready.`,
             `<a href="${escapeTelegramHtml(checkoutUrl)}">View order details</a>`,
           ].join("\n"),
-          { fetchImpl: options?.fetchImpl }
+          { category: "delivery", fetchImpl: options?.fetchImpl }
         ).catch(() => {});
       }
 

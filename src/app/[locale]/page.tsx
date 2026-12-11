@@ -4,6 +4,7 @@ import { NetworkIcon } from "@/components/NetworkIcon";
 import { listProductsWithStock } from "@/lib/catalog";
 import { formatPriceUsdt } from "@/lib/format";
 import { getActivePaymentProviderName } from "@/lib/payments";
+import { listEnabledPaymentMethods } from "@/lib/payments/methods";
 import { classifyProduct } from "@/lib/product-catalog-meta";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +28,10 @@ export default async function HomePage({
   const tHero = await getTranslations({ locale, namespace: "hero" });
   const tSettle = await getTranslations({ locale, namespace: "settlement" });
 
-  const catalogProducts = await listProductsWithStock();
+  const [catalogProducts, enabledPaymentMethods] = await Promise.all([
+    listProductsWithStock(),
+    listEnabledPaymentMethods(),
+  ]);
   const isSandbox = getActivePaymentProviderName() === "sandbox";
 
   const parsedPage = Number(firstString(sp.page));
@@ -107,13 +111,13 @@ export default async function HomePage({
               <span className="text-gray-400 font-medium">
                 {tHero("networksLabel")}
               </span>
-              {(["BEP20", "TRC20", "ERC20", "POLYGON"] as const).map((network) => (
+              {enabledPaymentMethods.map((method) => (
                 <span
-                  key={network}
+                  key={method.id}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#374151] bg-[#1F2937] font-mono-code font-medium text-gray-200"
                 >
-                  <NetworkIcon network={network} />
-                  USDT {network === "POLYGON" ? "Polygon" : network}
+                  <NetworkIcon network={method.network} />
+                  {method.label}
                 </span>
               ))}
             </div>
@@ -166,30 +170,36 @@ export default async function HomePage({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border)]">
-                    <tr>
-                      <td className="px-4 py-3 font-mono-code font-semibold">BEP20</td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">{tSettle("bep20Speed")}</td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">{tSettle("bep20Fees")}</td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">BNB Smart Chain</td>
-                    </tr>
-                    <tr>
-                      <td className="px-4 py-3 font-mono-code font-semibold">TRC20</td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">{tSettle("trc20Speed")}</td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">{tSettle("trc20Fees")}</td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">{tSettle("trc20Notes")}</td>
-                    </tr>
-                    <tr>
-                      <td className="px-4 py-3 font-mono-code font-semibold">ERC20</td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">{tSettle("erc20Speed")}</td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">{tSettle("erc20Fees")}</td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">{tSettle("erc20Notes")}</td>
-                    </tr>
-                    <tr>
-                      <td className="px-4 py-3 font-mono-code font-semibold">Polygon</td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">{tSettle("polygonSpeed")}</td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">{tSettle("polygonFees")}</td>
-                      <td className="px-4 py-3 text-[var(--ink-muted)]">{tSettle("polygonNotes")}</td>
-                    </tr>
+                    {enabledPaymentMethods.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={4}
+                          className="px-4 py-4 text-sm text-[var(--ink-muted)]"
+                        >
+                          {tSettle("noActiveMethods")}
+                        </td>
+                      </tr>
+                    ) : (
+                      enabledPaymentMethods.map((method) => (
+                        <tr key={method.id}>
+                          <td className="px-4 py-3 font-mono-code font-semibold">
+                            <span className="inline-flex items-center gap-1.5">
+                              <NetworkIcon network={method.network} />
+                              <span>{method.label}</span>
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-[var(--ink-muted)]">
+                            {method.speedNote}
+                          </td>
+                          <td className="px-4 py-3 text-[var(--ink-muted)]">
+                            {method.feeNote}
+                          </td>
+                          <td className="px-4 py-3 text-[var(--ink-muted)]">
+                            {method.networkHint || method.network}
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>

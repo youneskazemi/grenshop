@@ -19,6 +19,11 @@ import type {
   PaymentStatus,
 } from "@/db/schema";
 import { NetworkIcon } from "@/components/NetworkIcon";
+import { formatNetworkDisplay } from "@/lib/payments/presets";
+import {
+  getPublicTelegramSupportHandle,
+  getPublicTelegramSupportUrl,
+} from "@/lib/public-links";
 
 interface CheckoutOrderData {
   id: string;
@@ -26,6 +31,7 @@ interface CheckoutOrderData {
   customerEmail: string;
   quantity: number;
   totalPriceCents: number;
+  currency?: string;
   network: OrderNetwork;
   paymentProvider: OrderPaymentProvider;
   payAddress: string;
@@ -162,6 +168,9 @@ export function CheckoutClient({
     order.paymentStatus === "confirmed" || order.paymentStatus === "overpaid";
   const isRefunded = order.paymentStatus === "refunded";
   const productTitle = isPt ? product.titlePt : product.titleEn;
+  const orderToken = order.currency ?? "USDT";
+  const supportHandle = getPublicTelegramSupportHandle();
+  const supportUrl = getPublicTelegramSupportUrl();
 
   return (
     <div className="space-y-6">
@@ -237,12 +246,22 @@ export function CheckoutClient({
         )}
 
         {order.fulfillmentStatus === "manual_pending" && (
-          <div className="rounded-xl border border-[#2DD4BF] bg-[var(--mint-bg)] p-4 text-sm font-medium text-[var(--mint-ink)]">
-            {order.supplierProvider === "canboso" && order.supplierOrderCode
-              ? t("supplierWaitingNote", { orderCode: order.supplierOrderCode })
-              : order.supplierProvider === "canboso"
-                ? t("supplierProcessingNote")
-                : t("manualPendingNote")}
+          <div className="rounded-xl border border-[#2DD4BF] bg-[var(--mint-bg)] p-4 text-sm font-medium text-[var(--mint-ink)] flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {order.supplierProvider === "canboso" && order.supplierOrderCode
+                ? t("supplierWaitingNote", { orderCode: order.supplierOrderCode })
+                : order.supplierProvider === "canboso"
+                  ? t("supplierProcessingNote")
+                  : t("manualPendingNote")}
+            </span>
+            <a
+              href={supportUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold underline hover:opacity-80 shrink-0"
+            >
+              {t("contactSupportLink", { handle: supportHandle })}
+            </a>
           </div>
         )}
 
@@ -280,9 +299,19 @@ export function CheckoutClient({
         )}
 
         {order.paymentStatus === "underpaid" && (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--warning-bg)] p-4 text-sm font-medium text-[var(--warning-ink)] flex items-start gap-2.5">
-            <Warning size={18} weight="duotone" className="shrink-0 mt-0.5" aria-hidden="true" />
-            <span>{t("underpaidNote")}</span>
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--warning-bg)] p-4 text-sm font-medium text-[var(--warning-ink)] flex flex-wrap items-start justify-between gap-2.5">
+            <div className="flex items-start gap-2.5">
+              <Warning size={18} weight="duotone" className="shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{t("underpaidNote")}</span>
+            </div>
+            <a
+              href={supportUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold underline hover:opacity-80 shrink-0"
+            >
+              {t("contactSupportLink", { handle: supportHandle })}
+            </a>
           </div>
         )}
 
@@ -315,7 +344,9 @@ export function CheckoutClient({
                   {t("sendExact")}
                 </div>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-2xl font-bold font-mono-code text-[var(--ink)] tabular-nums mt-0.5">
-                  <span>{order.payAmount} USDT</span>
+                  <span>
+                    {order.payAmount} {orderToken}
+                  </span>
                   <span className="inline-flex items-center gap-1.5 text-sm">
                     {order.network === "WALLET" ? (
                       <>
@@ -325,7 +356,7 @@ export function CheckoutClient({
                     ) : (
                       <>
                         <NetworkIcon network={order.network} />
-                        {order.network === "POLYGON" ? "Polygon" : order.network}
+                        {formatNetworkDisplay(order.network)}
                       </>
                     )}
                   </span>
@@ -356,7 +387,10 @@ export function CheckoutClient({
               </div>
 
               <p className="text-xs text-[var(--ink-muted)]">
-                {t("networkWarning", { network: order.network })}
+                {t("networkWarning", {
+                  token: orderToken,
+                  network: formatNetworkDisplay(order.network),
+                })}
               </p>
 
               <div className="flex items-center justify-between gap-3 pt-1">

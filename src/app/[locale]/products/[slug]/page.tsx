@@ -17,6 +17,7 @@ import {
   getProductBySlugWithStock,
   listSiblingProductsByBrand,
 } from "@/lib/catalog";
+import { listEnabledPaymentMethods } from "@/lib/payments/methods";
 import { formatCategoryLabel, formatPriceUsdt } from "@/lib/format";
 import {
   classifyProduct,
@@ -66,11 +67,12 @@ export default async function ProductDetailPage({
     notFound();
   }
 
-  const [t, tCatalog, session, siblings] = await Promise.all([
+  const [t, tCatalog, session, siblings, paymentMethods] = await Promise.all([
     getTranslations({ locale, namespace: "product" }),
     getTranslations({ locale, namespace: "catalog" }),
     getServerSession(),
     listSiblingProductsByBrand(product),
+    listEnabledPaymentMethods(),
   ]);
 
   const isPt = locale === "pt-BR";
@@ -422,6 +424,7 @@ export default async function ProductDetailPage({
             fulfillmentMode={product.fulfillmentMode}
             availableStock={product.availableStock}
             walletBalanceCents={walletBalanceCents}
+            paymentMethods={paymentMethods}
             supplierProvider={product.supplierProvider}
             supplierProductId={product.supplierProductId}
             supplierProductType={product.supplierProductType}

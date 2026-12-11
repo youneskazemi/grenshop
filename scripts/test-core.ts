@@ -7,7 +7,10 @@ import {
   codeInventory,
   orders,
   paymentEvents,
+  paymentMethods,
+  productRestockSubscriptions,
   products,
+  telegramBotConfig,
   telegramBotSessions,
   user,
   walletTopups,
@@ -22,7 +25,17 @@ import {
   syncCanbosoOrderStatus,
 } from "../src/lib/fulfillment/canboso";
 import { processPaymentWebhookEvent } from "../src/lib/fulfillment/service";
+import { createCryptoOrder, OrderCreationError } from "../src/lib/orders/create";
 import { classifyPaidAmount, formatCentsToUsdt } from "../src/lib/payments/helpers";
+import {
+  createPaymentMethod,
+  deletePaymentMethod,
+  listAllPaymentMethods,
+  listEnabledPaymentMethods,
+  PaymentMethodError,
+  resolveEnabledPaymentMethod,
+  updatePaymentMethod,
+} from "../src/lib/payments/methods";
 import {
   computeNowPaymentsSignature,
   NowPaymentsProvider,
@@ -42,9 +55,23 @@ import { handleTelegramUpdate } from "../src/lib/telegram/bot";
 import {
   checkAndNotifyLowCanbosoBalance,
   escapeTelegramHtml,
+  notifyAdminsTelegram,
   redactTelegramToken,
   sendTelegramMessage,
 } from "../src/lib/telegram/notify";
+import {
+  getTelegramBotConfig,
+  saveTelegramBotConfig,
+} from "../src/lib/telegram/config";
+import {
+  computeStockDiffEvents,
+  dispatchStockAlertEvents,
+  formatBotStockAlert,
+  isSubscribedToRestock,
+  sendBotAnnouncementBroadcast,
+  type StockSnapshotRow,
+} from "../src/lib/telegram/stock-alerts";
+import { saveStockAlertSettings } from "../src/lib/catalog-sync";
 import { ensureTelegramUser } from "../src/lib/telegram/user";
 import {
   parseCatalogFeed,
@@ -1679,8 +1706,836 @@ async function runTests() {
     await db.delete(user).where(inArray(user.telegramId, [botTestTgId, botAdminTgId]));
   }
 
+  // 12. Dynamic Admin payment methods + NOWPayments settlement hardening
+  const pmUserId = `pm_user_${crypto.randomUUID().slice(0, 8)}`;
+  const pmProdId = `pm_prod_${crypto.randomUUID().slice(0, 8)}`;
+  const pmCodeId = `pm_code_${crypto.randomUUID().slice(0, 8)}`;
+  const customMethodId = "testcoin_bep20";
+  const pmCreatedOrderIds: string[] = [];
+  const pmCreatedTopupIds: string[] = [];
+
+  try {
+    // Seed defaults check (USDT BEP20 & USDC BEP20 enabled by default, others disabled)
+    const allMethods = await listAllPaymentMethods();
+    assert.ok(allMethods.length >= 6, "Should seed default payment methods");
+    const enabledMethods = await listEnabledPaymentMethods();
+    const enabledIds = enabledMethods.map((m) => m.id);
+    assert.ok(enabledIds.includes("usdt_bep20"), "USDT BEP20 should be enabled");
+    assert.ok(enabledIds.includes("usdc_bep20"), "USDC BEP20 should be enabled");
+    assert.equal(enabledIds.includes("usdt_trc20"), false, "USDT TRC20 should be disabled by default");
+
+    const resolvedUsdc = await resolveEnabledPaymentMethod({ paymentMethodId: "usdc_bep20" });
+    assert.equal(resolvedUsdc?.token, "USDC");
+    assert.equal(resolvedUsdc?.network, "BEP20");
+    assert.equal(resolvedUsdc?.nowpaymentsCurrency, "usdcbsc");
+    assert.equal(await resolveEnabledPaymentMethod({ paymentMethodId: "usdt_trc20" }), null);
+
+    // CRUD lifecycle: create -> toggle -> delete
+    const createdMethod = await createPaymentMethod({
+      id: customMethodId,
+      token: "TESTCOIN",
+      network: "BEP20",
+      label: "TestCoin BEP20",
+      networkHint: "BNB Smart Chain",
+      nowpaymentsCurrency: "testbsc",
+      enabled: true,
+      sortOrder: 999,
+    });
+    assert.equal(createdMethod.id, customMethodId);
+    assert.equal(createdMethod.token, "TESTCOIN");
+
+    await assert.rejects(
+      () =>
+        createPaymentMethod({
+          id: customMethodId,
+          token: "TESTCOIN",
+          network: "BEP20",
+          label: "Dup",
+          nowpaymentsCurrency: "testbsc",
+        }),
+      (err: unknown) => err instanceof PaymentMethodError && err.status === 409
+    );
+
+    const toggled = await updatePaymentMethod(customMethodId, { enabled: false });
+    assert.equal(toggled.enabled, false);
+    assert.equal(await resolveEnabledPaymentMethod({ paymentMethodId: customMethodId }), null);
+
+    await deletePaymentMethod(customMethodId);
+    const afterDelete = await db
+      .select()
+      .from(paymentMethods)
+      .where(eq(paymentMethods.id, customMethodId));
+    assert.equal(afterDelete.length, 0);
+
+    // Create test user + product for USDC BEP20 order & top-up, and disabled TRC20 rejection
+    await db.insert(user).values({
+      id: pmUserId,
+      name: "PM Tester",
+      email: `pm-${pmUserId}@example.com`,
+      emailVerified: true,
+      role: "customer",
+      walletBalanceCents: 0,
+    });
+    await db.insert(products).values({
+      id: pmProdId,
+      slug: `pm-test-${pmProdId}`,
+      category: "gift_cards",
+      titleEn: "PM Test Voucher $10",
+      titlePt: "Voucher Teste $10",
+      summaryEn: "Test",
+      summaryPt: "Teste",
+      descriptionEn: "Test",
+      descriptionPt: "Teste",
+      region: "Global",
+      denomination: "$10",
+      priceCents: 1000,
+      fulfillmentMode: "instant_code",
+      deliveryEstimateEn: "Instant",
+      deliveryEstimatePt: "Imediato",
+      active: true,
+    });
+    await db.insert(codeInventory).values({
+      id: pmCodeId,
+      productId: pmProdId,
+      codeValue: "PM-TEST-CODE-1",
+      status: "available",
+    });
+
+    await assert.rejects(
+      () =>
+        createCryptoOrder({
+          productId: pmProdId,
+          quantity: 1,
+          paymentMethodId: "usdt_trc20",
+          customerEmail: `pm-${pmUserId}@example.com`,
+          userId: pmUserId,
+        }),
+      (err: unknown) => err instanceof OrderCreationError && err.status === 400
+    );
+
+    await assert.rejects(
+      () =>
+        createWalletTopup({
+          userId: pmUserId,
+          amountCents: 1500,
+          paymentMethodId: "usdt_trc20",
+          customerEmail: `pm-${pmUserId}@example.com`,
+        }),
+      (err: unknown) => err instanceof WalletError && err.status === 400
+    );
+
+    const usdcOrderRes = await createCryptoOrder({
+      productId: pmProdId,
+      quantity: 1,
+      paymentMethodId: "usdc_bep20",
+      customerEmail: `pm-${pmUserId}@example.com`,
+      userId: pmUserId,
+    });
+    pmCreatedOrderIds.push(usdcOrderRes.order.id);
+    assert.equal(usdcOrderRes.order.currency, "USDC");
+    assert.equal(usdcOrderRes.order.network, "BEP20");
+
+    const usdcTopup = await createWalletTopup({
+      userId: pmUserId,
+      amountCents: 1500,
+      paymentMethodId: "usdc_bep20",
+      customerEmail: `pm-${pmUserId}@example.com`,
+    });
+    pmCreatedTopupIds.push(usdcTopup.id);
+    assert.equal(usdcTopup.currency, "USDC");
+    assert.equal(usdcTopup.network, "BEP20");
+
+    // NOWPayments hardening assertions:
+    // 1. `confirmed` must map to `confirming` (do not fulfill before `finished`)
+    const npConfirmed = np.parseWebhookEvent(
+      JSON.stringify({
+        payment_id: 1001,
+        order_id: "ord_x",
+        payment_status: "confirmed",
+        price_amount: 10,
+        pay_amount: 10,
+        actually_paid: 10,
+      })
+    );
+    assert.equal(npConfirmed.status, "confirming");
+
+    // 2. Volatile coin (e.g. BNB) compares `actually_paid` against `pay_amount` when `finished`
+    const npBnbFinished = np.parseWebhookEvent(
+      JSON.stringify({
+        payment_id: 1002,
+        order_id: "ord_bnb",
+        payment_status: "finished",
+        price_amount: 20,
+        pay_amount: 0.032,
+        actually_paid: 0.032,
+      })
+    );
+    assert.equal(npBnbFinished.status, "confirmed");
+    assert.equal(npBnbFinished.receivedCents, 2000);
+
+    // 3. Underpaid volatile coin triggers `underpaid`
+    const npBnbUnderpaid = np.parseWebhookEvent(
+      JSON.stringify({
+        payment_id: 1003,
+        order_id: "ord_bnb_short",
+        payment_status: "finished",
+        price_amount: 20,
+        pay_amount: 0.032,
+        actually_paid: 0.025,
+      })
+    );
+    assert.equal(npBnbUnderpaid.status, "underpaid");
+  } finally {
+    await db.delete(paymentMethods).where(eq(paymentMethods.id, customMethodId));
+    if (pmCreatedOrderIds.length > 0) {
+      await db.delete(orders).where(inArray(orders.id, pmCreatedOrderIds));
+    }
+    if (pmCreatedTopupIds.length > 0) {
+      await db.delete(walletTopups).where(inArray(walletTopups.id, pmCreatedTopupIds));
+    }
+    await db.delete(codeInventory).where(eq(codeInventory.id, pmCodeId));
+    await db.delete(products).where(eq(products.id, pmProdId));
+    await db.delete(user).where(eq(user.id, pmUserId));
+  }
+
+  // 13. Direct In-Bot Live Stock & Restock Notification System
+  const saProdId = `sa_prod_${crypto.randomUUID().slice(0, 8)}`;
+  const saHiddenId = `sa_hid_${crypto.randomUUID().slice(0, 8)}`;
+  const saUserA = "991122339";
+  const saUserB = "991122340";
+  const saUserBlocked = "991122341";
+  const [prevSaFeedRow] = await db
+    .select()
+    .from(catalogFeedConfig)
+    .where(eq(catalogFeedConfig.id, "default"))
+    .limit(1);
+  const [prevSaBotCfgRow] = await db
+    .select()
+    .from(telegramBotConfig)
+    .where(eq(telegramBotConfig.id, "default"))
+    .limit(1);
+
+  try {
+    // 13a. Pure diff computation & in-bot card formatting
+    const beforeMap = new Map<string, StockSnapshotRow>([
+      ["p1", { id: "p1", active: true, stock: 29 }],
+      ["p2", { id: "p2", active: true, stock: 0 }],
+      ["p3", { id: "p3", active: false, stock: 5 }],
+      ["p4", { id: "p4", active: true, stock: 10 }],
+    ]);
+    const diffEvents = computeStockDiffEvents(beforeMap, [
+      {
+        id: "p1",
+        slug: "capcut-30d",
+        titleEn: "CAPCUT PRO PERSONAL 30 Days",
+        titlePt: "CAPCUT PRO PESSOAL 30 Dias",
+        priceCents: 230,
+        active: true,
+        stock: 36,
+      },
+      {
+        id: "p2",
+        slug: "grok-1d",
+        titleEn: "Grok Super 1 day",
+        titlePt: "Grok Super 1 dia",
+        priceCents: 353,
+        active: true,
+        stock: 5,
+      },
+      {
+        id: "p3",
+        slug: "meitu-vip",
+        titleEn: "Meitu Vip+ 30D",
+        titlePt: "Meitu Vip+ 30D",
+        priceCents: 252,
+        active: true,
+        stock: 26,
+      },
+      {
+        id: "p4",
+        slug: "declined-stock",
+        titleEn: "Stock Decreased",
+        titlePt: "Estoque Diminuiu",
+        priceCents: 500,
+        active: true,
+        stock: 8,
+      },
+      {
+        id: "p5-hidden",
+        slug: "hidden-item",
+        titleEn: "Hidden Canboso Draft",
+        titlePt: "Rascunho Oculto",
+        priceCents: 999,
+        active: false,
+        stock: 100,
+      },
+    ]);
+    assert.equal(diffEvents.length, 3);
+    assert.equal(diffEvents[0]?.kind, "restocked");
+    assert.equal(diffEvents[0]?.added, 7);
+    assert.equal(diffEvents[0]?.currentStock, 36);
+    assert.equal(diffEvents[1]?.kind, "back_in_stock");
+    assert.equal(diffEvents[2]?.kind, "new_product");
+
+    const formatted = formatBotStockAlert(diffEvents[0]!, "en");
+    assert.ok(formatted.text.includes("CAPCUT PRO PERSONAL 30 Days"));
+    assert.ok(formatted.text.includes("Added: <b>7</b>"));
+    assert.ok(formatted.text.includes("Current stock: <b>36</b>"));
+    assert.ok(formatted.text.includes("2.30 USDT"));
+    assert.equal(formatted.buttons[0]?.[0]?.callback_data, "b:p1");
+    assert.equal(formatted.buttons[1]?.[0]?.callback_data, "sa:off");
+
+    // 13b. Integration: direct bot broadcasts, Notify Me DMs, mute via sa:off, 403 auto-mute, cooldown, minAdded, digest
+    await db.insert(products).values([
+      {
+        id: saProdId,
+        slug: `sa-test-${saProdId}`,
+        category: "software_licenses",
+        titleEn: "CapCut Pro 30D Test",
+        titlePt: "CapCut Pro 30D Teste",
+        summaryEn: "Test",
+        summaryPt: "Teste",
+        descriptionEn: "Test",
+        descriptionPt: "Teste",
+        region: "Global",
+        denomination: "30D",
+        priceCents: 230,
+        fulfillmentMode: "instant_code",
+        deliveryEstimateEn: "Instant",
+        deliveryEstimatePt: "Imediato",
+        externalStock: 0,
+        active: true,
+      },
+      {
+        id: saHiddenId,
+        slug: `sa-hid-${saHiddenId}`,
+        category: "software_licenses",
+        titleEn: "Hidden Test",
+        titlePt: "Oculto Teste",
+        summaryEn: "Test",
+        summaryPt: "Teste",
+        descriptionEn: "Test",
+        descriptionPt: "Teste",
+        region: "Global",
+        denomination: "30D",
+        priceCents: 100,
+        fulfillmentMode: "instant_code",
+        deliveryEstimateEn: "Instant",
+        deliveryEstimatePt: "Imediato",
+        externalStock: 10,
+        active: false,
+      },
+    ]);
+
+    await db
+      .insert(telegramBotSessions)
+      .values([
+        { telegramId: saUserA, locale: "en", stockAlertsOptIn: true, step: "idle", state: {} },
+        { telegramId: saUserB, locale: "en", stockAlertsOptIn: true, step: "idle", state: {} },
+        { telegramId: saUserBlocked, locale: "en", stockAlertsOptIn: true, step: "idle", state: {} },
+      ])
+      .onConflictDoNothing();
+
+    process.env.TELEGRAM_BOT_TOKEN = "123456:MOCK_SA_TOKEN";
+    await saveStockAlertSettings({
+      enabled: true,
+      minAdded: 3,
+      cooldownMinutes: 60,
+    });
+
+    const saCalls: { url: string; body: Record<string, unknown> }[] = [];
+    const mockSaFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+        : {};
+      saCalls.push({ url, body });
+      if (String(body.chat_id ?? "") === saUserBlocked) {
+        return new Response(
+          JSON.stringify({ ok: false, description: "Forbidden: bot was blocked by the user" }),
+          { status: 403, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: saCalls.length } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    };
+
+    // User A taps "Notify Me" (rn:<productId>) on out-of-stock item; User B mutes global alerts via sa:off
+    await handleTelegramUpdate(
+      {
+        update_id: 9001,
+        callback_query: {
+          id: "cb_rn_1",
+          from: {
+            id: Number(saUserA),
+            first_name: "RestockWatcher",
+            language_code: "en",
+          },
+          data: `rn:${saProdId}`,
+          message: {
+            message_id: 50,
+            date: Math.floor(Date.now() / 1000),
+            chat: { id: Number(saUserA), type: "private" },
+            text: "old",
+          },
+        },
+      },
+      { fetchImpl: mockSaFetch }
+    );
+    await handleTelegramUpdate(
+      {
+        update_id: 9002,
+        callback_query: {
+          id: "cb_sa_off",
+          from: {
+            id: Number(saUserB),
+            first_name: "MutedUser",
+            language_code: "en",
+          },
+          data: "sa:off",
+          message: {
+            message_id: 51,
+            date: Math.floor(Date.now() / 1000),
+            chat: { id: Number(saUserB), type: "private" },
+            text: "Stock Added",
+          },
+        },
+      },
+      { fetchImpl: mockSaFetch }
+    );
+    assert.equal(await isSubscribedToRestock(saUserA, saProdId), true);
+    const [sessB] = await db
+      .select()
+      .from(telegramBotSessions)
+      .where(eq(telegramBotSessions.telegramId, saUserB));
+    assert.equal(sessB?.stockAlertsOptIn, false);
+
+    // Back-in-stock dispatch: User A gets DM (and not duplicate broadcast), User B is muted, saUserBlocked auto-mutes on 403
+    saCalls.length = 0;
+    const backInStockRes = await dispatchStockAlertEvents(
+      [
+        {
+          kind: "back_in_stock",
+          productId: saProdId,
+          slug: `sa-test-${saProdId}`,
+          titleEn: "CapCut Pro 30D Test",
+          titlePt: "CapCut Pro 30D Teste",
+          priceCents: 230,
+          added: 7,
+          currentStock: 7,
+        },
+      ],
+      { fetchImpl: mockSaFetch }
+    );
+    assert.equal(backInStockRes.dmSent, 1);
+    assert.ok(backInStockRes.blockedMuted >= 1);
+    assert.equal(await isSubscribedToRestock(saUserA, saProdId), false);
+    assert.equal(
+      saCalls.filter(
+        (c) =>
+          String(c.body.chat_id) === saUserA &&
+          String(c.body.text).includes("Back in Stock Alert!")
+      ).length,
+      1,
+      "User A should receive the targeted back-in-stock DM once without duplicate broadcast"
+    );
+    assert.equal(
+      saCalls.some((c) => String(c.body.chat_id) === saUserB),
+      false,
+      "Muted User B should not receive global stock broadcast"
+    );
+    const [sessBlockedAfter] = await db
+      .select()
+      .from(telegramBotSessions)
+      .where(eq(telegramBotSessions.telegramId, saUserBlocked));
+    assert.equal(sessBlockedAfter?.stockAlertsOptIn, false, "403 blocked user must be auto-muted");
+
+    // Small restock (< minAdded=3) & within cooldown -> both skipped
+    saCalls.length = 0;
+    const belowThreshold = await dispatchStockAlertEvents(
+      [
+        {
+          kind: "restocked",
+          productId: saProdId,
+          slug: `sa-test-${saProdId}`,
+          titleEn: "CapCut Pro 30D Test",
+          titlePt: "CapCut Pro 30D Teste",
+          priceCents: 230,
+          added: 2,
+          currentStock: 9,
+        },
+      ],
+      { fetchImpl: mockSaFetch }
+    );
+    assert.equal(belowThreshold.skippedThreshold, 1);
+    assert.equal(belowThreshold.botSent, 0);
+
+    const inCooldown = await dispatchStockAlertEvents(
+      [
+        {
+          kind: "restocked",
+          productId: saProdId,
+          slug: `sa-test-${saProdId}`,
+          titleEn: "CapCut Pro 30D Test",
+          titlePt: "CapCut Pro 30D Teste",
+          priceCents: 230,
+          added: 10,
+          currentStock: 19,
+        },
+      ],
+      { fetchImpl: mockSaFetch }
+    );
+    assert.equal(inCooldown.skippedCooldown, 1);
+    assert.equal(inCooldown.botSent, 0);
+
+    // > 5 events collapse into 1 single digest message per active subscriber
+    saCalls.length = 0;
+    const digestEvents = Array.from({ length: 6 }, (_, idx) => ({
+      kind: "new_product" as const,
+      productId: `${saProdId}_d${idx}`,
+      slug: `sa-d-${idx}`,
+      titleEn: `Bulk Item ${idx}`,
+      titlePt: `Item ${idx}`,
+      priceCents: 199 + idx * 10,
+      added: 5,
+      currentStock: 5,
+    }));
+    const digestRes = await dispatchStockAlertEvents(digestEvents, {
+      fetchImpl: mockSaFetch,
+    });
+    assert.ok(digestRes.botSent >= 1);
+    assert.ok(
+      saCalls.some(
+        (c) =>
+          String(c.body.chat_id) === saUserA &&
+          String(c.body.text).includes("Catalog Stock Update (6 items)")
+      )
+    );
+  } finally {
+    delete process.env.TELEGRAM_BOT_TOKEN;
+    await db
+      .delete(productRestockSubscriptions)
+      .where(inArray(productRestockSubscriptions.telegramId, [saUserA, saUserB, saUserBlocked]));
+    await db
+      .delete(telegramBotSessions)
+      .where(inArray(telegramBotSessions.telegramId, [saUserA, saUserB, saUserBlocked]));
+    await db
+      .delete(user)
+      .where(inArray(user.telegramId, [saUserA, saUserB, saUserBlocked]));
+    await db
+      .delete(products)
+      .where(inArray(products.id, [saProdId, saHiddenId]));
+
+    if (prevSaFeedRow) {
+      await db
+        .update(catalogFeedConfig)
+        .set({
+          stockAlertsEnabled: prevSaFeedRow.stockAlertsEnabled,
+          stockAlertsMinAdded: prevSaFeedRow.stockAlertsMinAdded,
+          stockAlertsCooldownMinutes: prevSaFeedRow.stockAlertsCooldownMinutes,
+        })
+        .where(eq(catalogFeedConfig.id, "default"));
+    } else {
+      await db
+        .delete(catalogFeedConfig)
+        .where(eq(catalogFeedConfig.id, "default"));
+    }
+    if (prevSaBotCfgRow) {
+      const { id: _id, ...rest } = prevSaBotCfgRow;
+      await db
+        .update(telegramBotConfig)
+        .set(rest)
+        .where(eq(telegramBotConfig.id, "default"));
+    } else {
+      await db
+        .delete(telegramBotConfig)
+        .where(eq(telegramBotConfig.id, "default"));
+    }
+  }
+
+  // 14. Dynamic Telegram Bot Settings Panel Config, Maintenance Mode, Notification Toggles & Broadcasts
+  const cfgUserEn = "992200111";
+  const cfgUserPt = "992200112";
+  const cfgUserBlocked = "992200113";
+  const cfgExtraAdmin = "992200199";
+  const cfgProdId = `cfg_prod_${crypto.randomUUID().slice(0, 8)}`;
+  const [prevBotCfgRow] = await db
+    .select()
+    .from(telegramBotConfig)
+    .where(eq(telegramBotConfig.id, "default"))
+    .limit(1);
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = "123456:MOCK_CFG_TOKEN";
+    process.env.ADMIN_TELEGRAM_IDS = "";
+
+    // 14a. Save & read back custom config (maintenance mode ON, custom support handle, DB admin ID, category toggles)
+    const savedCfg = await saveTelegramBotConfig({
+      botEnabled: false,
+      supportUsername: "@CustomSupportBotTest",
+      defaultLocale: "en",
+      welcomeMessageEn: "Welcome Banner Promo 2026!",
+      welcomeMessagePt: "Banner Promo 2026!",
+      maintenanceMessageEn: "Scheduled upgrade in progress.",
+      maintenanceMessagePt: "Manutencao programada.",
+      adminTelegramIds: cfgExtraAdmin,
+      defaultOptInNewUsers: true,
+      stockAlertsEnabled: true,
+      stockAlertsNotifyRestock: false,
+      stockAlertsNotifyBackInStock: true,
+      stockAlertsNotifyNewProduct: true,
+      stockAlertsMinAdded: 1,
+      stockAlertsCooldownMinutes: 0,
+      stockAlertsDigestThreshold: 5,
+      notifyAdminsLowBalance: true,
+      notifyAdminsSupplierErrors: true,
+      notifyAdminsUnderpaid: false,
+      notifyAdminsManualOrders: true,
+      notifyCustomersDelivery: true,
+      notifyCustomersWallet: true,
+    });
+    assert.equal(savedCfg.botEnabled, false);
+    assert.equal(savedCfg.supportUsername, "CustomSupportBotTest");
+    assert.ok(savedCfg.effectiveAdminTelegramIds.includes(cfgExtraAdmin));
+    assert.equal(savedCfg.stockAlertsNotifyRestock, false);
+    assert.equal(savedCfg.notifyAdminsUnderpaid, false);
+
+    const cfgLoaded = await getTelegramBotConfig();
+    assert.equal(cfgLoaded.welcomeMessageEn, "Welcome Banner Promo 2026!");
+    assert.equal(cfgLoaded.supportUsername, "CustomSupportBotTest");
+
+    const cfgCalls: { body: Record<string, unknown> }[] = [];
+    const mockCfgFetch: typeof fetch = async (_input, init) => {
+      const body = init?.body
+        ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+        : {};
+      cfgCalls.push({ body });
+      if (String(body.chat_id ?? "") === cfgUserBlocked) {
+        return new Response(
+          JSON.stringify({ ok: false, description: "Forbidden: bot was blocked by the user" }),
+          { status: 403, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: cfgCalls.length } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    };
+
+    // 14b. Maintenance mode blocks regular user and shows custom support link, while DB extra admin still runs /admin
+    await handleTelegramUpdate(
+      {
+        update_id: 9501,
+        message: {
+          message_id: 1,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: Number(cfgUserEn), type: "private" },
+          from: { id: Number(cfgUserEn), first_name: "MaintTester", language_code: "en" },
+          text: "/start",
+        },
+      },
+      { fetchImpl: mockCfgFetch }
+    );
+    assert.ok(
+      cfgCalls.some(
+        (c) =>
+          String(c.body.chat_id) === cfgUserEn &&
+          String(c.body.text).includes("Scheduled upgrade in progress.") &&
+          JSON.stringify(c.body.reply_markup ?? {}).includes("https://t.me/CustomSupportBotTest")
+      ),
+      "Maintenance mode must show custom notice and custom support handle"
+    );
+
+    cfgCalls.length = 0;
+    await handleTelegramUpdate(
+      {
+        update_id: 9502,
+        message: {
+          message_id: 2,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: Number(cfgExtraAdmin), type: "private" },
+          from: { id: Number(cfgExtraAdmin), first_name: "DbAdmin", language_code: "en" },
+          text: "/admin",
+        },
+      },
+      { fetchImpl: mockCfgFetch }
+    );
+    assert.ok(
+      cfgCalls.some(
+        (c) =>
+          String(c.body.chat_id) === cfgExtraAdmin &&
+          String(c.body.text).includes("GrenShop Admin Panel")
+      ),
+      "Extra DB adminTelegramId must still access /admin while bot is paused"
+    );
+
+    // 14c. Turn bot back ON -> custom welcome banner appears on /start Home menu
+    await saveTelegramBotConfig({ botEnabled: true });
+    cfgCalls.length = 0;
+    await handleTelegramUpdate(
+      {
+        update_id: 9503,
+        message: {
+          message_id: 3,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: Number(cfgUserEn), type: "private" },
+          from: { id: Number(cfgUserEn), first_name: "MaintTester", language_code: "en" },
+          text: "/start",
+        },
+      },
+      { fetchImpl: mockCfgFetch }
+    );
+    assert.ok(
+      cfgCalls.some(
+        (c) =>
+          String(c.body.chat_id) === cfgUserEn &&
+          String(c.body.text).includes("Welcome Banner Promo 2026!")
+      ),
+      "Custom welcome banner must render on /start home menu"
+    );
+
+    // 14d. Notification category toggle & granular stock event toggle enforcement
+    cfgCalls.length = 0;
+    const skippedUnderpaid = await notifyAdminsTelegram("Underpaid test", {
+      category: "underpaid",
+      fetchImpl: mockCfgFetch,
+    });
+    assert.equal(skippedUnderpaid.sent, 0);
+    assert.equal(cfgCalls.length, 0);
+
+    await db.insert(products).values({
+      id: cfgProdId,
+      slug: `cfg-test-${cfgProdId}`,
+      category: "software_licenses",
+      titleEn: "Config Alert Test Item",
+      titlePt: "Item Teste Config",
+      summaryEn: "Test",
+      summaryPt: "Teste",
+      descriptionEn: "Test",
+      descriptionPt: "Teste",
+      region: "Global",
+      denomination: "30D",
+      priceCents: 399,
+      fulfillmentMode: "instant_code",
+      deliveryEstimateEn: "Instant",
+      deliveryEstimatePt: "Imediato",
+      externalStock: 5,
+      active: true,
+    });
+
+    // restocked is disabled (stockAlertsNotifyRestock: false) -> skipped
+    cfgCalls.length = 0;
+    const restockBlocked = await dispatchStockAlertEvents(
+      [
+        {
+          kind: "restocked",
+          productId: cfgProdId,
+          slug: `cfg-test-${cfgProdId}`,
+          titleEn: "Config Alert Test Item",
+          titlePt: "Item Teste Config",
+          priceCents: 399,
+          added: 5,
+          currentStock: 10,
+        },
+      ],
+      { fetchImpl: mockCfgFetch }
+    );
+    assert.equal(restockBlocked.botSent, 0);
+
+    // back_in_stock is enabled -> delivered
+    const backInStockAllowed = await dispatchStockAlertEvents(
+      [
+        {
+          kind: "back_in_stock",
+          productId: cfgProdId,
+          slug: `cfg-test-${cfgProdId}`,
+          titleEn: "Config Alert Test Item",
+          titlePt: "Item Teste Config",
+          priceCents: 399,
+          added: 5,
+          currentStock: 10,
+        },
+      ],
+      { fetchImpl: mockCfgFetch }
+    );
+    assert.ok(backInStockAllowed.botSent >= 1);
+
+    // 14e. Announcement Broadcaster (preview & full localized EN/PT-BR + 403 auto-mute)
+    await db
+      .insert(telegramBotSessions)
+      .values([
+        { telegramId: cfgUserPt, locale: "pt-BR", stockAlertsOptIn: true, step: "idle", state: {} },
+        { telegramId: cfgUserBlocked, locale: "en", stockAlertsOptIn: true, step: "idle", state: {} },
+      ])
+      .onConflictDoNothing();
+
+    cfgCalls.length = 0;
+    const previewRes = await sendBotAnnouncementBroadcast({
+      messageEn: "Weekend flash sale!",
+      messagePt: "Promocao relampago!",
+      previewOnly: true,
+      opts: { fetchImpl: mockCfgFetch },
+    });
+    assert.equal(previewRes.ok, true);
+    assert.equal(previewRes.sent, 1);
+    assert.ok(
+      cfgCalls.every((c) => String(c.body.chat_id) === cfgExtraAdmin),
+      "Preview broadcast must only target admins"
+    );
+
+    cfgCalls.length = 0;
+    const fullBroadcast = await sendBotAnnouncementBroadcast({
+      messageEn: "Weekend flash sale!",
+      messagePt: "Promocao relampago!",
+      previewOnly: false,
+      opts: { fetchImpl: mockCfgFetch },
+    });
+    assert.equal(fullBroadcast.ok, true);
+    assert.ok(fullBroadcast.blockedMuted >= 1);
+    assert.ok(
+      cfgCalls.some(
+        (c) =>
+          String(c.body.chat_id) === cfgUserEn &&
+          String(c.body.text).includes("Weekend flash sale!")
+      )
+    );
+    assert.ok(
+      cfgCalls.some(
+        (c) =>
+          String(c.body.chat_id) === cfgUserPt &&
+          String(c.body.text).includes("Promocao relampago!")
+      )
+    );
+  } finally {
+    delete process.env.TELEGRAM_BOT_TOKEN;
+    await db
+      .delete(productRestockSubscriptions)
+      .where(inArray(productRestockSubscriptions.telegramId, [cfgUserEn, cfgUserPt, cfgUserBlocked, cfgExtraAdmin]));
+    await db
+      .delete(telegramBotSessions)
+      .where(inArray(telegramBotSessions.telegramId, [cfgUserEn, cfgUserPt, cfgUserBlocked, cfgExtraAdmin]));
+    await db
+      .delete(user)
+      .where(inArray(user.telegramId, [cfgUserEn, cfgUserPt, cfgUserBlocked, cfgExtraAdmin]));
+    await db.delete(products).where(eq(products.id, cfgProdId));
+
+    if (prevBotCfgRow) {
+      const { id: _id, ...rest } = prevBotCfgRow;
+      await db
+        .update(telegramBotConfig)
+        .set(rest)
+        .where(eq(telegramBotConfig.id, "default"));
+    } else {
+      await db
+        .delete(telegramBotConfig)
+        .where(eq(telegramBotConfig.id, "default"));
+    }
+  }
+
   console.log(
-    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata, wallet, Canboso integration, Telegram alerts & bot)."
+    "All core checks passed (money, signatures, DB idempotency, bulk catalog, storefront metadata, wallet, Canboso integration, Telegram alerts, bot settings & broadcasts, dynamic payment methods)."
   );
   } finally {
     if (prevTelegramBotToken !== undefined) {

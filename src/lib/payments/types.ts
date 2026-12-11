@@ -10,7 +10,9 @@ export interface CreatePaymentInput {
   orderId: string;
   orderNumber: string;
   amountCents: number;
+  token?: string;
   network: UsdtNetwork;
+  nowpaymentsCurrency?: string;
   customerEmail: string;
   description: string;
   ipnCallbackUrl: string;

@@ -19,11 +19,16 @@ import type {
   WalletTransactionType,
 } from "@/db/schema";
 import { formatPriceUsdt } from "@/lib/format";
+import {
+  formatNetworkDisplay,
+  type PaymentMethodDTO,
+} from "@/lib/payments/presets";
 
 export interface WalletTopupRow {
   id: string;
   referenceNumber: string;
   amountCents: number;
+  currency: string;
   network: UsdtNetwork;
   payAddress: string;
   payAmount: string;
@@ -46,24 +51,19 @@ export interface WalletTransactionRow {
 
 const PRESET_AMOUNTS = [5, 10, 25, 50, 100];
 
-const NETWORK_OPTIONS: { id: UsdtNetwork; label: string; hint: string }[] = [
-  { id: "BEP20", label: "USDT BEP20", hint: "BNB Smart Chain" },
-  { id: "TRC20", label: "USDT TRC20", hint: "Tron" },
-  { id: "ERC20", label: "USDT ERC20", hint: "Ethereum" },
-  { id: "POLYGON", label: "USDT Polygon", hint: "Polygon PoS" },
-];
-
 export function WalletClient({
   initialBalanceCents,
   initialTransactions,
   initialTopups,
   initialActiveInvoice,
+  paymentMethods,
   isSandbox,
 }: {
   initialBalanceCents: number;
   initialTransactions: WalletTransactionRow[];
   initialTopups: WalletTopupRow[];
   initialActiveInvoice: { topup: WalletTopupRow; qrSvg: string } | null;
+  paymentMethods: PaymentMethodDTO[];
   isSandbox: boolean;
 }) {
   const t = useTranslations("wallet");
@@ -76,7 +76,13 @@ export function WalletClient({
   const [topups, setTopups] = useState<WalletTopupRow[]>(initialTopups);
 
   const [amountInput, setAmountInput] = useState("25");
-  const [network, setNetwork] = useState<UsdtNetwork>("BEP20");
+  const [selectedMethodId, setSelectedMethodId] = useState<string>(
+    paymentMethods[0]?.id ?? ""
+  );
+  const selectedMethod =
+    paymentMethods.find((m) => m.id === selectedMethodId) ??
+    paymentMethods[0] ??
+    null;
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -178,10 +184,21 @@ export function WalletClient({
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random()}`;
 
+      if (!selectedMethod) {
+        setFormError(t("noCryptoMethods"));
+        setSubmitting(false);
+        return;
+      }
+
       const res = await fetch("/api/wallet/topups", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amountUsd, network, idempotencyKey }),
+        body: JSON.stringify({
+          amountUsd,
+          paymentMethodId: selectedMethod.id,
+          network: selectedMethod.network,
+          idempotencyKey,
+        }),
       });
 
       const data = (await res.json()) as {
@@ -316,39 +333,47 @@ export function WalletClient({
             <legend className="text-sm font-semibold text-[var(--ink)]">
               {t("networkLabel")}
             </legend>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {NETWORK_OPTIONS.map((opt) => {
-                const selected = network === opt.id;
-                return (
-                  <label
-                    key={opt.id}
-                    className={`min-h-12 px-3.5 py-2.5 rounded-lg border flex items-center gap-2.5 cursor-pointer transition-colors ${
-                      selected
-                        ? "border-[#7C3AED] bg-[#7C3AED]/10 text-[var(--ink)]"
-                        : "border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[#8B5CF6]"
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="wallet-network"
-                      value={opt.id}
-                      checked={selected}
-                      onChange={() => setNetwork(opt.id)}
-                      className="sr-only"
-                    />
-                    <NetworkIcon network={opt.id} />
-                    <span className="flex flex-col">
-                      <span className="font-mono-code text-sm font-semibold">
-                        {opt.label}
+            {paymentMethods.length === 0 ? (
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--warning-bg)] text-[var(--warning-ink)] px-3.5 py-3 text-xs sm:text-sm">
+                {t("noCryptoMethods")}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {paymentMethods.map((opt) => {
+                  const selected = selectedMethod?.id === opt.id;
+                  return (
+                    <label
+                      key={opt.id}
+                      className={`min-h-12 px-3.5 py-2.5 rounded-lg border flex items-center gap-2.5 cursor-pointer transition-colors ${
+                        selected
+                          ? "border-[#7C3AED] bg-[#7C3AED]/10 text-[var(--ink)]"
+                          : "border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[#8B5CF6]"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="wallet-network"
+                        value={opt.id}
+                        checked={selected}
+                        onChange={() => setSelectedMethodId(opt.id)}
+                        className="sr-only"
+                      />
+                      <NetworkIcon network={opt.network} />
+                      <span className="flex flex-col">
+                        <span className="font-mono-code text-sm font-semibold">
+                          {opt.label}
+                        </span>
+                        {opt.networkHint && (
+                          <span className="text-xs text-[var(--ink-muted)]">
+                            {opt.networkHint}
+                          </span>
+                        )}
                       </span>
-                      <span className="text-xs text-[var(--ink-muted)]">
-                        {opt.hint}
-                      </span>
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
           </fieldset>
 
           {formError && (
@@ -362,7 +387,7 @@ export function WalletClient({
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || !selectedMethod}
             className="w-full min-h-11 px-5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
           >
             {submitting ? t("creatingInvoice") : t("createInvoice")}
@@ -451,12 +476,12 @@ export function WalletClient({
                     {tCheckout("sendExact")}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-2xl font-bold font-mono-code text-[var(--ink)] tabular-nums mt-0.5">
-                    <span>{activeInvoice.topup.payAmount} USDT</span>
+                    <span>
+                      {activeInvoice.topup.payAmount} {activeInvoice.topup.currency}
+                    </span>
                     <span className="inline-flex items-center gap-1.5 text-sm">
                       <NetworkIcon network={activeInvoice.topup.network} />
-                      {activeInvoice.topup.network === "POLYGON"
-                        ? "Polygon"
-                        : activeInvoice.topup.network}
+                      {formatNetworkDisplay(activeInvoice.topup.network)}
                     </span>
                   </div>
                 </div>
@@ -629,7 +654,7 @@ export function WalletClient({
                       {tp.referenceNumber}
                     </td>
                     <td className="px-4 py-3 font-mono-code text-xs text-[var(--ink-muted)]">
-                      {tp.network}
+                      {tp.currency} · {formatNetworkDisplay(tp.network)}
                     </td>
                     <td className="px-4 py-3 font-mono-code font-semibold tabular-nums">
                       {formatPriceUsdt(tp.amountCents)}

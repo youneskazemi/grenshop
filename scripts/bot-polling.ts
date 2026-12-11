@@ -1,5 +1,9 @@
 import { pool } from "../src/db";
 import {
+  getCatalogFeedConfig,
+  syncConfiguredCatalogFeed,
+} from "../src/lib/catalog-sync";
+import {
   tgDeleteWebhook,
   tgGetMe,
   tgGetUpdates,
@@ -37,8 +41,27 @@ async function main() {
   console.log(`${handle} ready (long-polling mode). Press Ctrl+C to stop.`);
 
   let offset = 0;
+  let lastAutoSyncAt = 0;
   while (running) {
     try {
+      if (process.env.DISABLE_BACKGROUND_CATALOG_SYNC !== "1") {
+        const now = Date.now();
+        if (now - lastAutoSyncAt >= 60_000) {
+          const cfg = await getCatalogFeedConfig().catch(() => null);
+          const intervalMs = Math.max(60, cfg?.syncIntervalSeconds ?? 120) * 1000;
+          const lastSyncedMs = cfg?.lastSyncedAt?.getTime() ?? 0;
+          if (cfg?.enabled && now - lastSyncedMs >= intervalMs) {
+            lastAutoSyncAt = now;
+            void syncConfiguredCatalogFeed({ timeoutMs: 10_000 }).catch((err) => {
+              const msg = err instanceof Error ? err.message : "Sync failed";
+              console.error("Bot background catalog sync error:", msg);
+            });
+          } else {
+            lastAutoSyncAt = now;
+          }
+        }
+      }
+
       const res = await tgGetUpdates(offset, 25);
       if (!res.ok) {
         console.error("getUpdates error:", res.error ?? "unknown error");

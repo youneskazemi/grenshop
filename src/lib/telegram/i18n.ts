@@ -62,6 +62,15 @@ interface BotDictionary {
   vpnWarning: string;
   apiEndpointLabel: string;
   btnBuyNow: string;
+  btnNotifyRestock: string;
+  btnCancelNotify: string;
+  notifySubscribedToast: string;
+  notifyUnsubscribedToast: string;
+  btnAlertsOn: string;
+  btnAlertsOff: string;
+  alertsEnabledToast: string;
+  alertsDisabledToast: string;
+  alertsStatusText: (enabled: boolean) => string;
   btnSiblingPlans: (count: number) => string;
   btnViewWeb: string;
   siblingPlansTitle: (brand: string) => string;
@@ -86,6 +95,7 @@ interface BotDictionary {
   btnPayCrypto: string;
   btnTopupFirst: (shortfall: string) => string;
   chooseNetworkTitle: (total: string) => string;
+  noCryptoMethodsMsg: string;
   orderConfirmedTitle: (orderNum: string) => string;
   orderDeliveredTitle: (orderNum: string) => string;
   orderPaidWaiting: (orderNum: string) => string;
@@ -94,6 +104,7 @@ interface BotDictionary {
     orderNumber: string;
     title: string;
     payAmount: string;
+    currency: string;
     network: string;
     payAddress: string;
     expiresMinutes: number;
@@ -115,6 +126,7 @@ interface BotDictionary {
   topupInvoiceCaption: (p: {
     ref: string;
     payAmount: string;
+    currency: string;
     network: string;
     payAddress: string;
     expiresMinutes: number;
@@ -203,6 +215,18 @@ const EN: BotDictionary = {
   vpnWarning: "⚠️ Requires VPN during activation. Read notes carefully.",
   apiEndpointLabel: "API Base URL",
   btnBuyNow: "🛒 Buy Now",
+  btnNotifyRestock: "🔔 Notify Me When Back in Stock",
+  btnCancelNotify: "🔕 Cancel Restock Alert",
+  notifySubscribedToast: "✅ You'll get a DM as soon as this item is back in stock!",
+  notifyUnsubscribedToast: "🔕 Restock alert cancelled.",
+  btnAlertsOn: "🔔 Stock Alerts: ON",
+  btnAlertsOff: "🔕 Stock Alerts: OFF",
+  alertsEnabledToast: "🔔 Live stock & restock alerts enabled in this chat!",
+  alertsDisabledToast: "🔕 Live stock alerts muted. Re-enable anytime with /alerts.",
+  alertsStatusText: (enabled) =>
+    enabled
+      ? "🔔 <b>In-Bot Stock Alerts: ON</b>\n\nYou will receive live restock, back-in-stock, and new product notifications right here in this chat."
+      : "🔕 <b>In-Bot Stock Alerts: OFF</b>\n\nLive broadcast notifications are paused. Tap below anytime to turn them back on.",
   btnSiblingPlans: (c) => `📋 Other Plans (${c})`,
   btnViewWeb: "🌐 View on Site",
   siblingPlansTitle: (b) => `📋 <b>Other plans for ${b}</b>`,
@@ -234,10 +258,12 @@ const EN: BotDictionary = {
   checkoutSummaryTotal: (t) => `Total: <b>${t}</b>`,
   checkoutSummaryWallet: (bal) => `Your wallet: <b>${bal}</b>`,
   btnPayWallet: (t) => `💳 Pay ${t} from Wallet`,
-  btnPayCrypto: "🪙 Pay with USDT (On-Chain)",
+  btnPayCrypto: "🪙 Pay with Crypto (On-Chain)",
   btnTopupFirst: (shortfall) => `➕ Top Up Wallet (short ${shortfall})`,
   chooseNetworkTitle: (t) =>
-    `🪙 <b>Select USDT Network</b>\nOrder total: <b>${t}</b>\n\n⚠️ Always match the exact network when sending USDT.`,
+    `🪙 <b>Select Crypto Token & Network</b>\nOrder total: <b>${t}</b>\n\n⚠️ Always send the exact token & network selected.`,
+  noCryptoMethodsMsg:
+    "⚠️ No crypto payment networks are currently active. Please pay with your Wallet balance or contact support.",
   orderConfirmedTitle: (num) => `✅ <b>Order ${num} Confirmed</b>`,
   orderDeliveredTitle: (num) => `🎉 <b>Order ${num} Delivered</b>`,
   orderPaidWaiting: (num) =>
@@ -247,6 +273,7 @@ const EN: BotDictionary = {
     orderNumber,
     title,
     payAmount,
+    currency,
     network,
     payAddress,
     expiresMinutes,
@@ -255,12 +282,12 @@ const EN: BotDictionary = {
       `🧾 <b>Order ${orderNumber}</b>`,
       `📦 ${title}`,
       ``,
-      `💵 Send exact: <code>${payAmount}</code> <b>USDT</b>`,
+      `💵 Send exact: <code>${payAmount}</code> <b>${currency}</b>`,
       `🌐 Network: <b>${network}</b>`,
       `📬 Address: <code>${payAddress}</code>`,
       `⏱ Window: ~${expiresMinutes} min`,
       ``,
-      `⚠️ Send only USDT on <b>${network}</b>. Tap the amount or address to copy.`,
+      `⚠️ Send only <b>${currency}</b> on <b>${network}</b>. Tap the amount or address to copy.`,
     ].join("\n"),
   btnCheckStatus: "🔄 Check Status",
   btnOpenCheckout: "🌐 Open Checkout Page",
@@ -278,10 +305,11 @@ const EN: BotDictionary = {
   invalidTopupAmount:
     "Please enter a valid amount between 1 and 10000 (e.g. <code>25</code>):",
   topupNetworkPrompt: (amt) =>
-    `🌐 <b>Select USDT Network for ${amt} Top-Up</b>`,
+    `🌐 <b>Select Crypto Token & Network for ${amt} Top-Up</b>`,
   topupInvoiceCaption: ({
     ref,
     payAmount,
+    currency,
     network,
     payAddress,
     expiresMinutes,
@@ -289,12 +317,12 @@ const EN: BotDictionary = {
     [
       `💰 <b>Wallet Top-Up ${ref}</b>`,
       ``,
-      `💵 Send exact: <code>${payAmount}</code> <b>USDT</b>`,
+      `💵 Send exact: <code>${payAmount}</code> <b>${currency}</b>`,
       `🌐 Network: <b>${network}</b>`,
       `📬 Address: <code>${payAddress}</code>`,
       `⏱ Window: ~${expiresMinutes} min`,
       ``,
-      `⚠️ Send only USDT on <b>${network}</b>. Balance credits automatically once confirmed.`,
+      `⚠️ Send only <b>${currency}</b> on <b>${network}</b>. Balance credits automatically once confirmed.`,
     ].join("\n"),
   topupConfirmedMsg: (ref, bal) =>
     `✅ Top-up <b>${ref}</b> confirmed!\nNew balance: <b>${bal}</b>`,
@@ -313,7 +341,7 @@ const EN: BotDictionary = {
       ``,
       `👤 <b>Live Support:</b> @${supportUsername} (https://t.me/${supportUsername})`,
       ``,
-      `1️⃣ <b>Match the network:</b> Always send USDT on the exact selected chain (BEP20, TRC20, ERC20, or Polygon).`,
+      `1️⃣ <b>Match token & network:</b> Always send the exact token on the selected network shown on your invoice.`,
       `2️⃣ <b>Send exact amount:</b> Cover exchange withdrawal fees so the net amount matches the invoice.`,
       `3️⃣ <b>Instant Wallet Checkout:</b> Top up your GrenShop wallet once and check out in one tap with zero per-order chain wait.`,
       `4️⃣ <b>Delivery & Refunds:</b> Delivered codes are final unless verified invalid; unpaid expired invoices cancel cleanly.`,
@@ -411,6 +439,18 @@ const PT: BotDictionary = {
   vpnWarning: "⚠️ Requer VPN na ativacao. Leia os detalhes antes de comprar.",
   apiEndpointLabel: "URL Base da API",
   btnBuyNow: "🛒 Comprar Agora",
+  btnNotifyRestock: "🔔 Avisar Quando Voltar",
+  btnCancelNotify: "🔕 Cancelar Aviso",
+  notifySubscribedToast: "✅ Avisaremos voce por mensagem assim que voltar ao estoque!",
+  notifyUnsubscribedToast: "🔕 Aviso de estoque cancelado.",
+  btnAlertsOn: "🔔 Alertas de Estoque: ON",
+  btnAlertsOff: "🔕 Alertas de Estoque: OFF",
+  alertsEnabledToast: "🔔 Alertas de estoque ativados neste chat!",
+  alertsDisabledToast: "🔕 Alertas silenciados. Reative quando quiser com /alerts.",
+  alertsStatusText: (enabled) =>
+    enabled
+      ? "🔔 <b>Alertas de Estoque no Bot: ON</b>\n\nVoce recebera avisos de reposicao, volta ao estoque e novos produtos direto aqui neste chat."
+      : "🔕 <b>Alertas de Estoque no Bot: OFF</b>\n\nOs avisos automaticos estao pausados. Toque abaixo quando quiser reativar.",
   btnSiblingPlans: (c) => `📋 Outros Planos (${c})`,
   btnViewWeb: "🌐 Ver no Site",
   siblingPlansTitle: (b) => `📋 <b>Outros planos para ${b}</b>`,
@@ -442,10 +482,12 @@ const PT: BotDictionary = {
   checkoutSummaryTotal: (t) => `Total: <b>${t}</b>`,
   checkoutSummaryWallet: (bal) => `Sua carteira: <b>${bal}</b>`,
   btnPayWallet: (t) => `💳 Pagar ${t} com Carteira`,
-  btnPayCrypto: "🪙 Pagar com USDT (Rede)",
+  btnPayCrypto: "🪙 Pagar com Cripto (Rede)",
   btnTopupFirst: (shortfall) => `➕ Carregar Carteira (falta ${shortfall})`,
   chooseNetworkTitle: (t) =>
-    `🪙 <b>Escolha a Rede USDT</b>\nTotal do pedido: <b>${t}</b>\n\n⚠️ Envie sempre na mesma rede selecionada.`,
+    `🪙 <b>Escolha o Token e a Rede</b>\nTotal do pedido: <b>${t}</b>\n\n⚠️ Envie sempre exatamente o token e a rede selecionados.`,
+  noCryptoMethodsMsg:
+    "⚠️ Nenhuma rede cripto esta ativa no momento. Pague com saldo da carteira ou fale com o suporte.",
   orderConfirmedTitle: (num) => `✅ <b>Pedido ${num} Confirmado</b>`,
   orderDeliveredTitle: (num) => `🎉 <b>Pedido ${num} Entregue</b>`,
   orderPaidWaiting: (num) =>
@@ -455,6 +497,7 @@ const PT: BotDictionary = {
     orderNumber,
     title,
     payAmount,
+    currency,
     network,
     payAddress,
     expiresMinutes,
@@ -463,12 +506,12 @@ const PT: BotDictionary = {
       `🧾 <b>Pedido ${orderNumber}</b>`,
       `📦 ${title}`,
       ``,
-      `💵 Envie exato: <code>${payAmount}</code> <b>USDT</b>`,
+      `💵 Envie exato: <code>${payAmount}</code> <b>${currency}</b>`,
       `🌐 Rede: <b>${network}</b>`,
       `📬 Endereco: <code>${payAddress}</code>`,
       `⏱ Prazo: ~${expiresMinutes} min`,
       ``,
-      `⚠️ Envie apenas USDT na rede <b>${network}</b>. Toque para copiar.`,
+      `⚠️ Envie apenas <b>${currency}</b> na rede <b>${network}</b>. Toque para copiar.`,
     ].join("\n"),
   btnCheckStatus: "🔄 Atualizar Status",
   btnOpenCheckout: "🌐 Abrir Pagina do Pedido",
@@ -486,10 +529,11 @@ const PT: BotDictionary = {
   invalidTopupAmount:
     "Informe um valor valido entre 1 e 10000 (ex: <code>25</code>):",
   topupNetworkPrompt: (amt) =>
-    `🌐 <b>Escolha a Rede USDT para recarga de ${amt}</b>`,
+    `🌐 <b>Escolha o Token e a Rede para recarga de ${amt}</b>`,
   topupInvoiceCaption: ({
     ref,
     payAmount,
+    currency,
     network,
     payAddress,
     expiresMinutes,
@@ -497,12 +541,12 @@ const PT: BotDictionary = {
     [
       `💰 <b>Recarga de Carteira ${ref}</b>`,
       ``,
-      `💵 Envie exato: <code>${payAmount}</code> <b>USDT</b>`,
+      `💵 Envie exato: <code>${payAmount}</code> <b>${currency}</b>`,
       `🌐 Rede: <b>${network}</b>`,
       `📬 Endereco: <code>${payAddress}</code>`,
       `⏱ Prazo: ~${expiresMinutes} min`,
       ``,
-      `⚠️ Envie apenas USDT na rede <b>${network}</b>. O credito e automatico apos confirmacao.`,
+      `⚠️ Envie apenas <b>${currency}</b> na rede <b>${network}</b>. O credito e automatico apos confirmacao.`,
     ].join("\n"),
   topupConfirmedMsg: (ref, bal) =>
     `✅ Recarga <b>${ref}</b> confirmada!\nNovo saldo: <b>${bal}</b>`,
@@ -520,7 +564,7 @@ const PT: BotDictionary = {
       ``,
       `👤 <b>Suporte ao Vivo:</b> @${supportUsername} (https://t.me/${supportUsername})`,
       ``,
-      `1️⃣ <b>Confira a rede:</b> Envie USDT exatamente na rede escolhida (BEP20, TRC20, ERC20 ou Polygon).`,
+      `1️⃣ <b>Confira token e rede:</b> Envie exatamente o token na rede exibida na sua fatura.`,
       `2️⃣ <b>Valor exato:</b> Considere taxas da corretora para chegar o valor exato da fatura.`,
       `3️⃣ <b>Carteira Instantanea:</b> Carregue seu saldo uma vez e compre em 1 clique sem esperar confirmacao por pedido.`,
       `4️⃣ <b>Entrega e Reembolso:</b> Codigos entregues sao finais, salvo erro comprovado na origem.`,
@@ -569,6 +613,7 @@ export function getBotCommands(locale: BotLocale): BotCommand[] {
       { command: "search", description: "Buscar produtos no catalogo" },
       { command: "wallet", description: "Saldo e recarga em USDT" },
       { command: "orders", description: "Meus pedidos e codigos" },
+      { command: "alerts", description: "Ativar ou silenciar alertas de estoque" },
       { command: "lang", description: "Alterar idioma (EN / PT-BR)" },
       { command: "help", description: "Guia de pagamento USDT e suporte" },
       { command: "cancel", description: "Cancelar acao atual" },
@@ -580,6 +625,7 @@ export function getBotCommands(locale: BotLocale): BotCommand[] {
     { command: "search", description: "Search digital products" },
     { command: "wallet", description: "USDT wallet balance & top-up" },
     { command: "orders", description: "Your orders & code vault" },
+    { command: "alerts", description: "Toggle live in-bot stock alerts" },
     { command: "lang", description: "Switch language (EN / PT-BR)" },
     { command: "help", description: "USDT payment guide & support" },
     { command: "cancel", description: "Cancel current step" },

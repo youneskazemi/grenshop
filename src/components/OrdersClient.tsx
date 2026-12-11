@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl";
 import { Link, useRouter } from "@/i18n/navigation";
 import { authClient } from "@/lib/auth-client";
 import { formatPriceUsdt } from "@/lib/format";
+import { formatMethodBadge } from "@/lib/payments/presets";
 import { TelegramLoginButton } from "./TelegramLoginButton";
 
 export interface OrderListItem {
@@ -14,6 +15,7 @@ export interface OrderListItem {
   customerEmail: string;
   quantity: number;
   totalPriceCents: number;
+  currency?: string;
   network: string;
   paymentStatus: string;
   fulfillmentStatus: string;
@@ -148,7 +150,7 @@ export function OrdersClient({
             <p className="text-xs text-[var(--ink-muted)] mt-0.5">
               <span className="font-mono-code font-semibold">{item.orderNumber}</span>
               {" · "}
-              {item.network}
+              {formatMethodBadge(item.currency ?? "USDT", item.network)}
               {" · x"}
               {item.quantity}
             </p>

@@ -12,6 +12,7 @@ import {
 import { Link } from "@/i18n/navigation";
 import { getServerSession } from "@/lib/auth";
 import { getCatalogFeedConfig, sanitizeFeedConfig } from "@/lib/catalog-sync";
+import { listAllPaymentMethods } from "@/lib/payments/methods";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +54,7 @@ export default async function AdminPage({
     feedConfig,
     walletUsers,
     walletLedger,
+    paymentMethodRows,
   ] = await Promise.all([
     db
       .select({
@@ -128,6 +130,7 @@ export default async function AdminPage({
       .innerJoin(user, eq(walletTransactions.userId, user.id))
       .orderBy(desc(walletTransactions.createdAt))
       .limit(50),
+    listAllPaymentMethods(),
   ]);
 
   return (
@@ -149,6 +152,7 @@ export default async function AdminPage({
           productTitleEn: r.productTitleEn,
           quantity: r.order.quantity,
           totalPriceCents: r.order.totalPriceCents,
+          currency: r.order.currency,
           network: r.order.network,
           paymentStatus: r.order.paymentStatus,
           fulfillmentStatus: r.order.fulfillmentStatus,
@@ -169,6 +173,7 @@ export default async function AdminPage({
           ...tx,
           createdAt: tx.createdAt.toISOString(),
         }))}
+        initialPaymentMethods={paymentMethodRows}
       />
     </div>
   );

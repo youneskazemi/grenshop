@@ -1,18 +1,18 @@
 # GrenShop
 
-GrenShop is a digital subscriptions, AI tool credits, and account keys storefront with direct USDT checkout (`BEP20`, `TRC20`, `ERC20`, `POLYGON`), a built-in customer USDT wallet, bilingual UI (`en` and `pt-BR`), and an operations admin console.
+GrenShop is a digital subscriptions, AI tool credits, and account keys storefront with admin-configurable crypto checkout (defaulting to `USDT` and `USDC` on `BEP20`), a built-in customer USDT wallet, bilingual UI (`en` and `pt-BR`), and an operations admin console.
 
 GrenShop operates as an independent digital reseller and is not affiliated with, endorsed by, or sponsored by any third-party AI or SaaS providers listed in the catalog.
 
 ## Features
 
 - **Storefront and Catalog:** 8 product collections, brand filtering backed by static SVG brand marks (`public/brands/*.svg` and `simple-icons`) plus optional custom `imageUrl` artwork, search, price buckets, sorting, URL-synced pagination, and product detail pages with sibling plan/tier switchers, parsed specs/warranty/API endpoint metadata, and disclosure callouts.
-- **USDT Checkout and Sandbox Mode:** Direct crypto invoicing via NOWPayments (`BEP20`, `TRC20`, `ERC20`, `POLYGON`) with QR codes and verified IPN webhook processing, plus a local `sandbox` payment provider with one-click payment simulation for development.
+- **Dynamic Crypto Checkout & Sandbox Mode:** Admin-managed crypto token & network registry (`payment_methods`, defaulting to `USDT BEP20` and `USDC BEP20`) synced live across storefront checkout, wallet top-ups, settlement tables, and the Telegram bot. Supports direct invoicing via NOWPayments (with hardened `finished` settlement + `pay_amount` verification) or local `sandbox` simulation.
 - **Customer USDT Wallet:** Reusable USDT balance for instant one-click checkout, crypto top-ups through the shared payment webhook pipeline, order-to-wallet refunds, and an immutable transaction ledger (`wallet_topups`, `wallet_transactions`).
 - **Authentication and Order Tracking:** Passwordless Google OAuth and Telegram Login Widget via Better Auth (with account linking), plus guest order lookup by Order ID and delivery email.
-- **Admin Console (`/[locale]/admin`):** Role-gated via `ADMIN_EMAILS` and `ADMIN_TELEGRAM_IDS`. Includes a manual fulfillment queue with one-click order-to-wallet refunds, digital code inventory management, live catalog feed sync/import, bulk catalog filtering/multi-select/editing, wallet credit/debit controls, Canboso supplier controls, and Telegram bot webhook/command management.
+- **Admin Console (`/[locale]/admin`):** Role-gated via `ADMIN_EMAILS` and `ADMIN_TELEGRAM_IDS`. Includes a manual fulfillment queue with one-click order-to-wallet refunds, digital code inventory management, live catalog feed sync/import, bulk catalog filtering/multi-select/editing, wallet credit/debit controls, Canboso supplier controls, Crypto Networks management (add presets/custom coins, enable/disable, edit, remove), and a dedicated **Telegram Bot** settings tab (live user/subscriber stats, webhook/command sync, maintenance mode, welcome banners, support handle, extra admin IDs, stock-alert & DM notification toggles, and announcement broadcasts).
 - **Canboso Supplier API Integration:** Supports all 3 Canboso Buyer API v2.3.0 product types (`account`, `slot` / `slot_chatgpt_business`, and `upgrade_account`), configurable retail markup % (default 35%) + minimum profit floor (default $0.50) with per-product `priceLocked` protection, two-phase idempotent fulfillment (`Idempotency-Key`), supplier order status sync, live USD supplier balance + configurable low-balance alerts, and a `429 Retry-After` rate-limit circuit breaker.
-- **Telegram Bot & Proactive Notifications:** Bilingual (`en` and `pt-BR`) Telegram bot synced 1:1 with the website catalog, pricing, wallet balance, and order vault. Supports Wallet and on-chain USDT checkout with scannable QR PNG invoices, `/admin` supplier controls, `@GrenShopSupport` direct support link, proactive admin alerts (low supplier balance, fulfillment failures, underpaid/manual orders), and buyer DMs on order delivery, wallet top-ups, and refunds.
+- **Telegram Bot, In-Bot Stock Alerts & Proactive Notifications:** Bilingual (`en` and `pt-BR`) Telegram bot (`@grenshopify_bot`) synced 1:1 with the website catalog, pricing, wallet balance, and order vault. Supports Wallet and dynamic crypto QR PNG invoices, direct **In-Bot Live Stock & Restock Alerts** (with retail prices, added quantities, min-added threshold, per-product cooldown, >5-item digest, and `/alerts` mute/unmute toggle), opt-in **"Notify Me"** back-in-stock alerts on sold-out items, `/admin` supplier controls, `@GrenShopSupport` direct support link, proactive admin alerts, and buyer DMs on delivery, top-ups, and refunds.
 - **Internationalization and Theming:** `next-intl` routing for English (`en`) and Brazilian Portuguese (`pt-BR`) with a scalable language dropdown and light/dark themes.
 
 ## Tech Stack
@@ -93,11 +93,12 @@ Reference matching `.env.example`:
 | `GOOGLE_CLIENT_ID` | Optional Google OAuth client ID for Google sign-in |
 | `GOOGLE_CLIENT_SECRET` | Optional Google OAuth client secret for Google sign-in |
 | `TELEGRAM_BOT_TOKEN` | Optional Telegram bot token for Telegram Login, the storefront bot, and DM alerts |
-| `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | Optional public Telegram bot username for the login widget |
+| `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | Public Telegram bot username for deep links and login widget (default: `grenshopify_bot`) |
 | `ADMIN_EMAILS` | Comma-separated list of user emails granted access to `/admin` |
 | `ADMIN_TELEGRAM_IDS` | Comma-separated list of Telegram user IDs granted access to `/admin` and admin alerts |
 | `CANBOSO_API_KEY` | Optional Canboso Buyer API key (`tgb_...`) for live catalog sync, balance checks, and automated fulfillment |
 | `TELEGRAM_WEBHOOK_SECRET` | 32-byte random hex secret verifying `X-Telegram-Bot-Api-Secret-Token` on `POST /api/telegram/webhook` |
+| `CRON_SECRET` | Optional bearer/header secret authorizing external cron calls to `GET/POST /api/cron/catalog-sync` |
 | `NEXT_PUBLIC_TELEGRAM_SUPPORT_USERNAME` | Telegram support handle shown in the bot Support/Help menu (default: `GrenShopSupport`) |
 
 ## Docker Deployment
@@ -114,7 +115,7 @@ The repository includes `Dockerfile` (multi-stage `node:22-alpine` standalone bu
 Notes:
 - The `postgres` service in `docker-compose.yml` is internal to the Compose network (port `5432` is not published to the host by default), and `web` connects via `postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/grenshop`.
 - Ensure your target PostgreSQL database has the Drizzle schema pushed (`pnpm db:push`) and optional seed data loaded (`pnpm db:seed`) before serving traffic.
-- **Telegram Bot in Production:** With `NEXT_PUBLIC_APP_URL=https://yourdomain.com` and `TELEGRAM_WEBHOOK_SECRET` set, open **Admin → Catalog & Import → Telegram Bot Sync & Webhook** and click **Register HTTPS Webhook** to point Telegram at `https://yourdomain.com/api/telegram/webhook` (no separate bot process needed). For local development without an HTTPS tunnel, use `pnpm dev` or `pnpm bot:dev` for long-polling.
+- **Telegram Bot in Production:** With `NEXT_PUBLIC_APP_URL=https://yourdomain.com` and `TELEGRAM_WEBHOOK_SECRET` set, open **Admin → Telegram Bot** and click **Register HTTPS Webhook** to point Telegram at `https://yourdomain.com/api/telegram/webhook` (no separate bot process needed). All bot behavior, stock alerts, DM toggles, maintenance mode, and announcements can be configured directly from that tab. For local development without an HTTPS tunnel, use `pnpm dev` or `pnpm bot:dev` for long-polling.
 
 ## Project Structure
 

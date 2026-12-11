@@ -125,11 +125,13 @@ export const products = pgTable("products", {
   supplierPriceCents: integer("supplier_price_cents"),
   priceLocked: boolean("price_locked").notNull().default(false),
   purchaseRequirements: jsonb("purchase_requirements").$type<SupplierPurchaseRequirements | null>(),
+  lastStockAlertAt: timestamp("last_stock_alert_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
-export type UsdtNetwork = "BEP20" | "TRC20" | "ERC20" | "POLYGON";
-export type OrderNetwork = UsdtNetwork | "WALLET";
+export type CryptoNetwork = string;
+export type UsdtNetwork = string;
+export type OrderNetwork = string;
 export type PaymentProviderName = "sandbox" | "nowpayments";
 export type OrderPaymentProvider = PaymentProviderName | "wallet";
 export type PaymentStatus =
@@ -262,6 +264,12 @@ export const catalogFeedConfig = pgTable("catalog_feed_config", {
   liveCheckoutCheck: boolean("live_checkout_check").notNull().default(true),
   failClosedOnCheckout: boolean("fail_closed_on_checkout").notNull().default(false),
   enabled: boolean("enabled").notNull().default(true),
+  stockAlertsEnabled: boolean("stock_alerts_enabled").notNull().default(true),
+  stockAlertsChannelId: text("stock_alerts_channel_id"),
+  stockAlertsMinAdded: integer("stock_alerts_min_added").notNull().default(1),
+  stockAlertsCooldownMinutes: integer("stock_alerts_cooldown_minutes")
+    .notNull()
+    .default(10),
   lastSyncedAt: timestamp("last_synced_at"),
   lastSyncStatus: text("last_sync_status").$type<"ok" | "error">(),
   lastSyncError: text("last_sync_error"),
@@ -341,14 +349,111 @@ export interface TelegramBotSessionState {
   searchQuery?: string;
 }
 
-export const telegramBotSessions = pgTable("telegram_bot_sessions", {
-  telegramId: text("telegram_id").primaryKey(),
-  locale: text("locale").$type<"en" | "pt-BR">().notNull().default("en"),
-  contactEmail: text("contact_email"),
-  step: text("step").notNull().default("idle"),
-  state: jsonb("state")
-    .$type<TelegramBotSessionState>()
+export const paymentMethods = pgTable(
+  "payment_methods",
+  {
+    id: text("id").primaryKey(),
+    token: text("token").notNull(),
+    network: text("network").notNull(),
+    label: text("label").notNull(),
+    networkHint: text("network_hint").notNull().default(""),
+    nowpaymentsCurrency: text("nowpayments_currency").notNull(),
+    speedNote: text("speed_note").notNull().default("~1-3 min"),
+    feeNote: text("fee_note").notNull().default("Low (~$0.05 - $0.20)"),
+    enabled: boolean("enabled").notNull().default(true),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    index("payment_methods_enabled_sort_idx").on(table.enabled, table.sortOrder),
+  ]
+);
+
+export const telegramBotSessions = pgTable(
+  "telegram_bot_sessions",
+  {
+    telegramId: text("telegram_id").primaryKey(),
+    locale: text("locale").$type<"en" | "pt-BR">().notNull().default("en"),
+    contactEmail: text("contact_email"),
+    stockAlertsOptIn: boolean("stock_alerts_opt_in").notNull().default(true),
+    step: text("step").notNull().default("idle"),
+    state: jsonb("state")
+      .$type<TelegramBotSessionState>()
+      .notNull()
+      .default({}),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [index("tg_sessions_stock_alerts_idx").on(table.stockAlertsOptIn)]
+);
+
+export const productRestockSubscriptions = pgTable(
+  "product_restock_subscriptions",
+  {
+    id: text("id").primaryKey(),
+    productId: text("product_id")
+      .notNull()
+      .references(() => products.id, { onDelete: "cascade" }),
+    telegramId: text("telegram_id").notNull(),
+    locale: text("locale").$type<"en" | "pt-BR">().notNull().default("en"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => [
+    index("restock_subs_product_idx").on(table.productId),
+    index("restock_subs_tg_product_idx").on(table.telegramId, table.productId),
+  ]
+);
+
+export const telegramBotConfig = pgTable("telegram_bot_config", {
+  id: text("id").primaryKey(),
+  botEnabled: boolean("bot_enabled").notNull().default(true),
+  supportUsername: text("support_username"),
+  defaultLocale: text("default_locale")
+    .$type<"en" | "pt-BR">()
     .notNull()
-    .default({}),
+    .default("en"),
+  welcomeMessageEn: text("welcome_message_en"),
+  welcomeMessagePt: text("welcome_message_pt"),
+  maintenanceMessageEn: text("maintenance_message_en"),
+  maintenanceMessagePt: text("maintenance_message_pt"),
+  adminTelegramIds: text("admin_telegram_ids"),
+  defaultOptInNewUsers: boolean("default_opt_in_new_users")
+    .notNull()
+    .default(true),
+  stockAlertsEnabled: boolean("stock_alerts_enabled").notNull().default(true),
+  stockAlertsNotifyRestock: boolean("stock_alerts_notify_restock")
+    .notNull()
+    .default(true),
+  stockAlertsNotifyBackInStock: boolean("stock_alerts_notify_back_in_stock")
+    .notNull()
+    .default(true),
+  stockAlertsNotifyNewProduct: boolean("stock_alerts_notify_new_product")
+    .notNull()
+    .default(true),
+  stockAlertsMinAdded: integer("stock_alerts_min_added").notNull().default(1),
+  stockAlertsCooldownMinutes: integer("stock_alerts_cooldown_minutes")
+    .notNull()
+    .default(10),
+  stockAlertsDigestThreshold: integer("stock_alerts_digest_threshold")
+    .notNull()
+    .default(5),
+  notifyAdminsLowBalance: boolean("notify_admins_low_balance")
+    .notNull()
+    .default(true),
+  notifyAdminsSupplierErrors: boolean("notify_admins_supplier_errors")
+    .notNull()
+    .default(true),
+  notifyAdminsUnderpaid: boolean("notify_admins_underpaid")
+    .notNull()
+    .default(true),
+  notifyAdminsManualOrders: boolean("notify_admins_manual_orders")
+    .notNull()
+    .default(true),
+  notifyCustomersDelivery: boolean("notify_customers_delivery")
+    .notNull()
+    .default(true),
+  notifyCustomersWallet: boolean("notify_customers_wallet")
+    .notNull()
+    .default(true),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

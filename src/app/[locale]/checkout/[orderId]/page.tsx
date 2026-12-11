@@ -67,6 +67,7 @@ export default async function CheckoutPage({
           customerEmail: row.order.customerEmail,
           quantity: row.order.quantity,
           totalPriceCents: row.order.totalPriceCents,
+          currency: row.order.currency,
           network: row.order.network,
           paymentProvider: row.order.paymentProvider,
           payAddress: row.order.payAddress,

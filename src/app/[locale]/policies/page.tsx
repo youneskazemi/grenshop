@@ -1,4 +1,8 @@
 import { getTranslations, setRequestLocale } from "next-intl/server";
+import {
+  getPublicTelegramSupportHandle,
+  getPublicTelegramSupportUrl,
+} from "@/lib/public-links";
 
 export default async function PoliciesPage({
   params,
@@ -8,6 +12,8 @@ export default async function PoliciesPage({
   const { locale } = await params;
   setRequestLocale(locale);
   const t = await getTranslations({ locale, namespace: "policies" });
+  const supportHandle = getPublicTelegramSupportHandle();
+  const supportUrl = getPublicTelegramSupportUrl();
 
   const sections = [
     { heading: t("deliveryHeading"), body: t("deliveryBody") },
@@ -41,6 +47,25 @@ export default async function PoliciesPage({
             </p>
           </section>
         ))}
+
+        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-3">
+          <h2 className="text-lg font-bold text-[var(--ink)]">
+            {t("supportHeading")}
+          </h2>
+          <p className="text-sm text-[var(--ink-muted)] leading-relaxed max-w-[68ch]">
+            {t("supportBody")}
+          </p>
+          <div>
+            <a
+              href={supportUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-11 px-4 inline-flex items-center rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-sm font-semibold transition-colors"
+            >
+              {t("supportButton", { handle: supportHandle })}
+            </a>
+          </div>
+        </section>
       </div>
     </div>
   );

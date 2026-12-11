@@ -10,6 +10,7 @@ import {
 } from "@/db/schema";
 import { verifyLiveStockForCheckout } from "@/lib/catalog-sync";
 import { getPaymentProvider } from "@/lib/payments";
+import { resolveEnabledPaymentMethod } from "@/lib/payments/methods";
 import { validateOrderSupplierInputs } from "@/lib/suppliers/canboso";
 
 export class OrderCreationError extends Error {
@@ -31,7 +32,9 @@ export function generateOrderNumber(): string {
 export async function createCryptoOrder(params: {
   productId: string;
   quantity: number;
-  network: UsdtNetwork;
+  paymentMethodId?: string;
+  token?: string;
+  network?: UsdtNetwork;
   customerEmail: string;
   userId?: string | null;
   supplierInputs?: OrderSupplierInputs | null;
@@ -48,6 +51,18 @@ export async function createCryptoOrder(params: {
 
   if (existingOrder) {
     return { order: existingOrder, alreadyExisted: true };
+  }
+
+  const paymentMethod = await resolveEnabledPaymentMethod({
+    paymentMethodId: params.paymentMethodId,
+    token: params.token,
+    network: params.network,
+  });
+  if (!paymentMethod) {
+    throw new OrderCreationError(
+      400,
+      "Selected payment token or network is currently unavailable"
+    );
   }
 
   const [product] = await db
@@ -108,7 +123,9 @@ export async function createCryptoOrder(params: {
     orderId,
     orderNumber,
     amountCents: totalPriceCents,
-    network: params.network,
+    token: paymentMethod.token,
+    network: paymentMethod.network,
+    nowpaymentsCurrency: paymentMethod.nowpaymentsCurrency,
     customerEmail: normalizedEmail,
     description: `${activeProduct.titleEn} x${params.quantity}`,
     ipnCallbackUrl: `${appUrl}/api/webhooks/payments`,
@@ -125,8 +142,8 @@ export async function createCryptoOrder(params: {
       quantity: params.quantity,
       unitPriceCents,
       totalPriceCents,
-      currency: "USDT",
-      network: params.network,
+      currency: paymentMethod.token,
+      network: paymentMethod.network,
       paymentProvider: payment.provider,
       providerPaymentId: payment.providerPaymentId,
       payAddress: payment.payAddress,

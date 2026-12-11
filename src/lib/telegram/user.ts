@@ -9,6 +9,7 @@ import {
 } from "@/db/schema";
 import { isAdminTelegramId } from "@/lib/telegram-auth";
 import type { TelegramUser } from "@/lib/telegram/api";
+import { getTelegramBotConfig } from "@/lib/telegram/config";
 import type { BotLocale } from "@/lib/telegram/i18n";
 
 export async function ensureTelegramUser(tgUser: TelegramUser) {
@@ -98,17 +99,20 @@ export async function getBotSession(
     return existing;
   }
 
-  const initialLocale: BotLocale = tgLanguageCode
-    ?.toLowerCase()
-    .startsWith("pt")
+  const cfg = await getTelegramBotConfig().catch(() => null);
+  const langLower = tgLanguageCode?.toLowerCase() ?? "";
+  const initialLocale: BotLocale = langLower.startsWith("pt")
     ? "pt-BR"
-    : "en";
+    : langLower.startsWith("en")
+      ? "en"
+      : (cfg?.defaultLocale ?? "en");
 
   const [created] = await db
     .insert(telegramBotSessions)
     .values({
       telegramId,
       locale: initialLocale,
+      stockAlertsOptIn: cfg?.defaultOptInNewUsers ?? true,
       step: "idle",
       state: {},
       updatedAt: new Date(),

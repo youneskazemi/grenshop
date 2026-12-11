@@ -4,14 +4,20 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   ArrowsClockwise,
   CloudArrowDown,
+  Coins,
   LinkBreak,
   Package,
+  PaperPlaneTilt,
   Wallet,
 } from "@phosphor-icons/react";
 import { useTranslations } from "next-intl";
 import type { OrderSupplierInputs } from "@/db/schema";
 import type { PublicCatalogFeedConfig } from "@/lib/catalog-sync";
 import { formatPriceUsdt } from "@/lib/format";
+import {
+  formatMethodBadge,
+  type PaymentMethodDTO,
+} from "@/lib/payments/presets";
 import {
   computeRetailPriceCents,
   DEFAULT_MARKUP_PERCENT,
@@ -21,6 +27,8 @@ import {
   AdminCatalogTable,
   type AdminCatalogRow,
 } from "./AdminCatalogTable";
+import { AdminPaymentMethodsPanel } from "./AdminPaymentMethodsPanel";
+import { AdminTelegramBotPanel } from "./AdminTelegramBotPanel";
 
 export type { AdminCatalogRow };
 
@@ -31,6 +39,7 @@ export interface AdminOrderRow {
   productTitleEn: string;
   quantity: number;
   totalPriceCents: number;
+  currency?: string;
   network: string;
   paymentStatus: string;
   fulfillmentStatus: string;
@@ -87,23 +96,6 @@ interface CanbosoAdminStatus {
   };
 }
 
-interface TelegramBotAdminStatus {
-  configured: boolean;
-  botUsername: string | null;
-  webhookSecretConfigured: boolean;
-  appUrl: string;
-  botInfo: {
-    id: number;
-    username: string | null;
-    firstName: string;
-  } | null;
-  webhookInfo: {
-    url: string;
-    pending_update_count: number;
-    last_error_message?: string;
-  } | null;
-}
-
 export interface AdminWalletUserRow {
   id: string;
   name: string;
@@ -155,6 +147,7 @@ export function AdminClient({
   initialFeedConfig,
   initialWalletUsers,
   initialWalletLedger,
+  initialPaymentMethods,
 }: {
   initialOrders: AdminOrderRow[];
   initialInventory: AdminInventoryRow[];
@@ -162,14 +155,15 @@ export function AdminClient({
   initialFeedConfig: PublicCatalogFeedConfig | null;
   initialWalletUsers: AdminWalletUserRow[];
   initialWalletLedger: AdminWalletTxRow[];
+  initialPaymentMethods: PaymentMethodDTO[];
 }) {
   const t = useTranslations("admin");
   const tCheckout = useTranslations("checkout");
   const tWallet = useTranslations("wallet");
 
-  const [tab, setTab] = useState<"queue" | "inventory" | "catalog" | "wallets">(
-    "queue"
-  );
+  const [tab, setTab] = useState<
+    "queue" | "inventory" | "catalog" | "wallets" | "payments" | "telegram"
+  >("queue");
   const [orders, setOrders] = useState<AdminOrderRow[]>(initialOrders);
   const [inventory, setInventory] =
     useState<AdminInventoryRow[]>(initialInventory);
@@ -249,10 +243,6 @@ export function AdminClient({
   const [canbosoClearDbKey, setCanbosoClearDbKey] = useState(false);
   const [canbosoBusy, setCanbosoBusy] = useState(false);
 
-  const [tgBotStatus, setTgBotStatus] =
-    useState<TelegramBotAdminStatus | null>(null);
-  const [tgBotBusy, setTgBotBusy] = useState(false);
-
   const pendingQueue = orders.filter(
     (o) => o.fulfillmentStatus === "manual_pending"
   );
@@ -262,10 +252,9 @@ export function AdminClient({
 
   const loadCanbosoStatus = async () => {
     try {
-      const [cbRes, tgRes] = await Promise.all([
-        fetch("/api/admin/suppliers/canboso", { cache: "no-store" }),
-        fetch("/api/admin/telegram", { cache: "no-store" }),
-      ]);
+      const cbRes = await fetch("/api/admin/suppliers/canboso", {
+        cache: "no-store",
+      });
       if (cbRes.ok) {
         const data = (await cbRes.json()) as CanbosoAdminStatus;
         setCanbosoStatus(data);
@@ -276,49 +265,8 @@ export function AdminClient({
           (data.lowBalanceThresholdCents / 100).toFixed(2)
         );
       }
-      if (tgRes.ok) {
-        const tgData = (await tgRes.json()) as TelegramBotAdminStatus;
-        setTgBotStatus(tgData);
-      }
     } catch {
       // Ignore transient load error.
-    }
-  };
-
-  const handleTelegramBotAction = async (
-    action: "sync_commands" | "register_webhook" | "delete_webhook"
-  ) => {
-    setFeedback(null);
-    setErrorMsg(null);
-    setTgBotBusy(true);
-    try {
-      const res = await fetch("/api/admin/telegram", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
-      });
-      const data = (await res.json()) as {
-        error?: string;
-        webhookUrl?: string;
-      };
-      if (!res.ok) {
-        setErrorMsg(data.error || "Telegram bot action failed");
-      } else {
-        await loadCanbosoStatus();
-        if (action === "sync_commands") {
-          setFeedback(t("tgBotCommandsSynced"));
-        } else if (action === "register_webhook") {
-          setFeedback(
-            t("tgBotWebhookRegistered", { url: data.webhookUrl ?? "" })
-          );
-        } else {
-          setFeedback(t("tgBotWebhookCleared"));
-        }
-      }
-    } catch {
-      setErrorMsg("Telegram bot action failed");
-    } finally {
-      setTgBotBusy(false);
     }
   };
 
@@ -900,6 +848,34 @@ export function AdminClient({
             <Wallet size={16} weight="duotone" aria-hidden="true" />
             <span>{t("tabWallets")}</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "payments"}
+            onClick={() => setTab("payments")}
+            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+              tab === "payments"
+                ? "bg-[var(--surface)] text-[var(--ink)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink)]"
+            }`}
+          >
+            <Coins size={16} weight="duotone" aria-hidden="true" />
+            <span>{t("tabPayments")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "telegram"}
+            onClick={() => setTab("telegram")}
+            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+              tab === "telegram"
+                ? "bg-[var(--surface)] text-[var(--ink)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink)]"
+            }`}
+          >
+            <PaperPlaneTilt size={16} weight="duotone" aria-hidden="true" />
+            <span>{t("tabTelegram")}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-3">
@@ -1131,6 +1107,9 @@ export function AdminClient({
                       <tr key={ord.id}>
                         <td className="px-4 py-3 font-mono-code font-semibold">
                           <div>{ord.orderNumber}</div>
+                          <div className="text-[11px] font-normal text-[var(--ink-muted)]">
+                            {formatMethodBadge(ord.currency ?? "USDT", ord.network)}
+                          </div>
                           {ord.supplierOrderCode && (
                             <div className="text-[11px] font-normal text-[var(--ink-muted)]">
                               {ord.supplierOrderCode}
@@ -1498,81 +1477,6 @@ export function AdminClient({
               </div>
             </div>
           </form>
-
-          {tgBotStatus && (
-            <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-lg font-bold text-[var(--ink)]">
-                    {t("tgBotPanelTitle")}
-                  </h2>
-                  <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                    {t("tgBotPanelSubtitle")}
-                  </p>
-                </div>
-                <span
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                    tgBotStatus.configured
-                      ? "bg-[var(--mint-bg)] text-[var(--mint-ink)]"
-                      : "bg-[var(--warning-bg)] text-[var(--warning-ink)]"
-                  }`}
-                >
-                  {tgBotStatus.configured
-                    ? t("tgBotConnected", {
-                        username:
-                          tgBotStatus.botInfo?.username ||
-                          tgBotStatus.botUsername ||
-                          "bot",
-                      })
-                    : t("tgBotNotConfigured")}
-                </span>
-              </div>
-
-              <div className="text-xs text-[var(--ink-muted)] font-mono-code break-all">
-                {tgBotStatus.webhookInfo?.url
-                  ? t("tgBotWebhookActive", {
-                      url: tgBotStatus.webhookInfo.url,
-                      pending: tgBotStatus.webhookInfo.pending_update_count,
-                    })
-                  : t("tgBotWebhookNone")}
-              </div>
-
-              {tgBotStatus.webhookInfo?.last_error_message && (
-                <div className="text-xs text-[var(--danger)] font-medium">
-                  {tgBotStatus.webhookInfo.last_error_message}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-end gap-2.5">
-                {tgBotStatus.webhookInfo?.url && (
-                  <button
-                    type="button"
-                    disabled={tgBotBusy}
-                    onClick={() => handleTelegramBotAction("delete_webhook")}
-                    className="min-h-11 px-4 rounded-lg border border-[var(--border)] hover:border-[var(--danger)] text-sm font-semibold text-[var(--ink)] disabled:opacity-50 cursor-pointer"
-                  >
-                    {t("tgBotClearWebhookBtn")}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={tgBotBusy || !tgBotStatus.configured}
-                  onClick={() => handleTelegramBotAction("sync_commands")}
-                  className="min-h-11 px-4 rounded-lg border border-[var(--border)] hover:border-[#8B5CF6] text-sm font-semibold text-[var(--ink)] disabled:opacity-50 cursor-pointer"
-                >
-                  {t("tgBotSyncCommandsBtn")}
-                </button>
-                <button
-                  type="button"
-                  disabled={tgBotBusy || !tgBotStatus.configured}
-                  onClick={() => handleTelegramBotAction("register_webhook")}
-                  className="min-h-11 px-5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
-                >
-                  {t("tgBotRegisterWebhookBtn")}
-                </button>
-              </div>
-            </section>
-          )}
 
           <form
             onSubmit={handleSaveAndSync}
@@ -2139,6 +2043,12 @@ export function AdminClient({
           </section>
         </div>
       )}
+
+      {tab === "payments" && (
+        <AdminPaymentMethodsPanel initialMethods={initialPaymentMethods} />
+      )}
+
+      {tab === "telegram" && <AdminTelegramBotPanel />}
     </div>
   );
 }

@@ -227,7 +227,8 @@ export async function processPaymentWebhookEvent(
         `⚠️ <b>Underpaid Order Received</b>`,
         `Order: <code>${escapeTelegramHtml(txResult.orderNumber ?? txResult.orderId ?? "")}</code>`,
         `<a href="${escapeTelegramHtml(adminUrl)}">Review in Admin</a>`,
-      ].join("\n")
+      ].join("\n"),
+      { category: "underpaid" }
     ).catch(() => {});
   }
 
@@ -261,7 +262,8 @@ export async function processPaymentWebhookEvent(
         `<a href="${escapeTelegramHtml(checkoutUrl)}">Open your code vault</a>`,
       ]
         .filter(Boolean)
-        .join("\n")
+        .join("\n"),
+      { category: "delivery" }
     ).catch(() => {});
   } else if (
     txResult.found &&
@@ -280,7 +282,8 @@ export async function processPaymentWebhookEvent(
         `<a href="${escapeTelegramHtml(adminUrl)}">Open Fulfillment Queue</a>`,
       ]
         .filter(Boolean)
-        .join("\n")
+        .join("\n"),
+      { category: "manual_order" }
     ).catch(() => {});
   }
 
@@ -363,7 +366,8 @@ export async function manualFulfillOrder(
       [
         `✅ <b>Order ${escapeTelegramHtml(txRes.orderNumber)} Delivered</b>`,
         `<a href="${escapeTelegramHtml(checkoutUrl)}">View your delivered item</a>`,
-      ].join("\n")
+      ].join("\n"),
+      { category: "delivery" }
     ).catch(() => {});
   }
 

@@ -15,3 +15,64 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+---
+
+## GrenShop Project Context & Session Briefing
+
+Read this section at the start of every new session to understand what GrenShop is, what is already built, the non-negotiable engineering invariants, and where the roadmap stands.
+
+### 1. Product & Stack
+- **Brand:** GrenShop ("Your Digital World, Simplified.") — independent digital marketplace for AI/software subscriptions, API credits, gift cards, and vouchers settled in admin-configured crypto tokens & networks (default: `USDT BEP20`, `USDC BEP20`).
+- **Telegram Handles:** Storefront Bot `@grenshopify_bot` · Support `@GrenShopSupport` (`https://t.me/GrenShopSupport`).
+- **Stack:** Next.js 16.5.1 (App Router, TypeScript, `output: "standalone"`), React 19, Tailwind CSS v4, PostgreSQL 17 + Drizzle ORM (`src/db/schema.ts`), Better Auth (Google OAuth + Telegram Login Widget with account linking, no password registration), `next-intl` (`en` primary, `pt-BR` secondary), NOWPayments + Sandbox payment provider.
+
+### 2. Current Implementation Status (Completed & Verified)
+1. **Storefront, Checkout & Dynamic Payment Methods (`src/app/[locale]/`, `src/components/`, `src/lib/catalog.ts`, `src/lib/orders/create.ts`, `src/lib/payments/`):**
+   - 8 product collections (`COLLECTION_ORDER` in `src/lib/product-catalog-meta.ts`), brand filters (`public/brands/*.svg` + `simple-icons`), price buckets, sorting, pagination, sibling plan switchers, and parsed specs/warranty/VPN/API metadata.
+   - Shared `createCryptoOrder` (`src/lib/orders/create.ts`) and `createAndPayOrderWithWallet` (`src/lib/wallet/service.ts`).
+   - Admin-managed `payment_methods` table (`src/lib/payments/methods.ts`, `src/lib/payments/presets.ts`, `GET /api/payment-methods`, `GET/POST/PATCH/DELETE /api/admin/payment-methods`, and `AdminPaymentMethodsPanel.tsx`): lets admins add, edit, enable/disable, or remove crypto tokens and chains (defaulting to **USDT BEP20** and **USDC BEP20** enabled). Changes sync live to product checkout, wallet top-ups, homepage/guide tables, and `@grenshopify_bot`.
+   - Hardened `NowPaymentsProvider` (`src/lib/payments/nowpayments.ts`): fulfills only on `"finished"` (treats `"confirmed"`/`"confirming"`/`"sending"` as `"confirming"`) and compares `actually_paid` against `pay_amount` so both stablecoins and volatile coins settle accurately.
+2. **Customer USDT Wallet (`src/lib/wallet/service.ts`, `src/app/[locale]/wallet/`):**
+   - Atomic balance deductions/credits (`FOR UPDATE`), `wallet_topups` via shared payment webhook pipeline, order-to-wallet refunds (`refundOrderToWallet`), and immutable `wallet_transactions` ledger.
+3. **Canboso Buyer API v2.3.0 Integration (`src/lib/suppliers/canboso.ts`, `src/lib/fulfillment/canboso.ts`, `src/lib/catalog-import.ts`, `src/lib/catalog-sync.ts`):**
+   - Supports all 3 Canboso product types (`account`, `slot` / `slot_chatgpt_business`, `upgrade_account`) and nullable `availability.available`.
+   - Configurable global markup (`markupPercent = 35`, `minProfitCents = 50` = $0.50 floor) via `computeRetailPriceCents`, with `priceLocked` protection and non-destructive sync (preserves custom `category`, `featured`, `imageUrl`, and PT copy).
+   - Two-phase automated fulfillment (`fulfillCanbosoOrder`) with deterministic `Idempotency-Key: grenshop-${orderId}`, immediate persistence of `delivery.accounts[]`, and `syncCanbosoOrderStatus` for `waiting_seller` orders.
+   - `429 Retry-After` circuit breaker + response caches (`products` 30s, `balance` 60s, `orders` 15s) to prevent escalating 1m→6h supplier penalties.
+   - Admin panel (`src/app/api/admin/suppliers/canboso/route.ts`, `src/components/AdminClient.tsx`, `src/components/AdminCatalogTable.tsx`): markup config, live USD balance, low-balance threshold (`lowBalanceThresholdCents`, default $20.00), catalog sync, price unlock, and retry/sync order actions.
+4. **Telegram Bot & Proactive Notifications (`src/lib/telegram/`):**
+   - **Notifications (`src/lib/telegram/notify.ts`, `src/lib/telegram/stock-alerts.ts`):** Low-balance admin alerts (6h cooldown, resets above threshold), Canboso failure alerts, `underpaid` / new `manual_pending` admin alerts, buyer DMs on order delivery, wallet top-ups, and refunds, **Live In-Bot Stock & Restock Alerts** sent directly inside `@grenshopify_bot` to opted-in `telegram_bot_sessions` users (`stockAlertsOptIn = true`, toggleable via `/alerts` or `sa:on`/`sa:off`, auto-muted on HTTP `403`, with min-added threshold, per-product cooldown, and >N-item digest), plus per-product `"Notify Me"` (`product_restock_subscriptions`, `rn:`/`ru:`) alerts for sold-out items.
+   - **Storefront Bot (`src/lib/telegram/bot.ts`, `api.ts`, `i18n.ts`, `user.ts`, `config.ts`):** Bilingual (`en` / `pt-BR`), persistent reply keyboard + edit-in-place inline menus, synced 1:1 with website catalog/pricing/wallet/orders, supports Wallet & dynamic crypto QR PNG checkout across all 3 Canboso types, `/admin` controls (`ADMIN_TELEGRAM_IDS` + DB `adminTelegramIds`), `@GrenShopSupport` default / DB-overridable support handle, `@grenshopify_bot` default handle (`src/lib/public-links.ts`), maintenance mode, custom EN/PT-BR welcome banner, and persistent wizard state in `telegram_bot_sessions`.
+   - **Dedicated Bot Admin Tab (`src/components/AdminTelegramBotPanel.tsx`, `telegram_bot_config` table):** Manage every bot setting from **Admin → Telegram Bot** (live user/subscriber stats, webhook registration & command sync, maintenance pause/notice, support handle, fallback locale, extra admin Telegram IDs, home welcome banners, granular stock-alert event toggles & thresholds, individual Admin/Buyer DM toggles, and a localized announcement broadcaster with admin preview).
+   - **Transports & Cron:** Production webhook `POST /api/telegram/webhook` (verified via `TELEGRAM_WEBHOOK_SECRET`), scheduled catalog sync endpoint `GET/POST /api/cron/catalog-sync` (verified via `CRON_SECRET` or `TELEGRAM_WEBHOOK_SECRET`), Admin management `GET/POST /api/admin/telegram`, and local polling + background catalog sync in `scripts/bot-polling.ts`.
+   - **Website Links (`src/lib/public-links.ts`):** Footer, Checkout banners, USDT Guide, and Policies pages link to `@GrenShopSupport` and `@grenshopify_bot`.
+
+### 3. Critical Engineering Invariants & Pitfalls
+- **No external HTTP inside DB transactions:** Never call Canboso, NOWPayments, or Telegram inside `db.transaction(...)` with `FOR UPDATE` locks; run HTTP calls post-commit.
+- **Canboso `slot` vs `slot_chatgpt_business`:** Only send `slot_months` for `product_id === "slot_chatgpt_business"`. Never send `slot_months` for catalog `slot` products.
+- **Canboso credential persistence:** `GET /api/v2/telegram-buyer/orders` does NOT return credentials—always save `delivery.accounts` from the `POST /purchase` response immediately.
+- **Secret redaction:** Never leak `CANBOSO_API_KEY` (`tgb_...`), `?key=`, or `TELEGRAM_BOT_TOKEN` in DB error columns, API responses, UI, or logs (`redactCanbosoSecrets`, `redactTelegramToken`).
+- **Client/Server boundary:** Never import `@/db` or server-only modules (`@/lib/telegram/notify`, `@/lib/catalog-sync` DB functions, etc.) into `"use client"` components; use `src/lib/public-links.ts` or fetch `/api/...` routes.
+- **Telegram Bot constraints:** All `callback_data` payloads MUST be `<= 64` UTF-8 bytes; omit `InlineKeyboardButton.url` for `localhost` / `127.0.0.1` URLs; `tgEditMessageText` treats `"message is not modified"` as ok; `sendPhoto` captions max `1024` chars.
+- **Offline tests:** `scripts/test-core.ts` must stay 100% mocked/offline (`DISABLE_BACKGROUND_CATALOG_SYNC=1`, `TELEGRAM_BOT_TOKEN` cleared for sections 1–9, mocked `fetchImpl` in sections 9–11). Never call live Canboso `POST /purchase` in tests.
+
+### 4. Key Commands
+- `pnpm dev` — starts **both** Next.js dev server and Telegram bot poller (`scripts/dev.mjs`).
+- `pnpm dev:web` — starts only Next.js dev server.
+- `pnpm bot:dev` — starts only Telegram bot long-polling (`scripts/bot-polling.ts`).
+- `pnpm db:push` — push Drizzle schema (`src/db/schema.ts`) to PostgreSQL.
+- `pnpm test:core` — run full backend/integration verification suite (`scripts/test-core.ts`).
+- `pnpm build` — production Next.js build + TypeScript check.
+
+### 5. Next Milestones (Where We Stand)
+1. **Telegram Mini App (TMA):**
+   - Add `initData` HMAC verification (`HMAC_SHA256("WebAppData", botToken)`) in `src/lib/telegram-auth.ts` + Better Auth iframe/bearer session support so Mini App users auto-sign-in seamlessly.
+   - Build mobile-first Mini App shell/wrapper (`TelegramWebApp` SDK, native `BackButton` / `MainButton`, bottom tab bar for Shop / Wallet / Orders, compact USDT/Wallet checkout) and attach it to `@grenshopify_bot`'s Menu Button.
+2. **Impeccable Visual Polish Pass:** Review and refine web storefront + Mini App + Admin UI consistency (e.g., collapsible Admin config cards) after TMA is built.
+3. **Production Deployment & Go-Live Checklist:**
+   - Top up Canboso USD wallet & sync/activate desired catalog items in Admin.
+   - Configure Hetzner VPS behind Cloudflare HTTPS (`NEXT_PUBLIC_APP_URL=https://...`), switch `PAYMENT_PROVIDER=nowpayments` & `NEXT_PUBLIC_PAYMENT_PROVIDER=nowpayments`, register Telegram webhook from Admin, and enable automated PostgreSQL backups (`pg_dump`).
+   - Optional: background cron/poller for open Canboso `waiting_seller` orders so buyers get instant Telegram DMs even before opening checkout.
+
+> **Maintenance rule:** Whenever a major milestone is completed or architecture/env vars change, update this **Project Context** section in `AGENTS.md` (preserving the Next.js blocks at the top) and keep `README.md` in sync.

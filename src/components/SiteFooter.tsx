@@ -1,9 +1,15 @@
 import { useTranslations } from "next-intl";
 import { Link } from "@/i18n/navigation";
+import {
+  getPublicTelegramBotUrl,
+  getPublicTelegramSupportUrl,
+} from "@/lib/public-links";
 import { BrandLogo } from "./BrandLogo";
 
 export function SiteFooter() {
   const t = useTranslations("footer");
+  const botUrl = getPublicTelegramBotUrl();
+  const supportUrl = getPublicTelegramSupportUrl();
 
   return (
     <footer className="border-t border-[var(--border)] bg-[var(--surface)] mt-16">
@@ -29,6 +35,24 @@ export function SiteFooter() {
           <Link href="/policies" className="text-[var(--ink-muted)] hover:text-[var(--ink)]">
             {t("policies")}
           </Link>
+          {botUrl && (
+            <a
+              href={botUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[var(--ink-muted)] hover:text-[var(--ink)]"
+            >
+              {t("telegramBot")}
+            </a>
+          )}
+          <a
+            href={supportUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[var(--ink-muted)] hover:text-[var(--ink)]"
+          >
+            {t("support")}
+          </a>
         </nav>
       </div>
     </footer>

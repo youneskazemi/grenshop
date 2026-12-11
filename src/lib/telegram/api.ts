@@ -87,7 +87,13 @@ export async function callTelegramApi<T = unknown>(
   method: string,
   payload: Record<string, unknown>,
   options?: TelegramApiOptions
-): Promise<{ ok: boolean; result?: T; error?: string; description?: string }> {
+): Promise<{
+  ok: boolean;
+  status?: number;
+  result?: T;
+  error?: string;
+  description?: string;
+}> {
   const token = getBotToken();
   if (!token) {
     return { ok: false, error: "TELEGRAM_BOT_TOKEN is not configured" };
@@ -113,12 +119,13 @@ export async function callTelegramApi<T = unknown>(
     } | null;
 
     if (res.ok && json?.ok) {
-      return { ok: true, result: json.result };
+      return { ok: true, status: res.status, result: json.result };
     }
 
     const desc = json?.description?.trim() || `HTTP ${res.status}`;
     return {
       ok: false,
+      status: res.status,
       description: desc,
       error: redactTelegramToken(desc),
     };

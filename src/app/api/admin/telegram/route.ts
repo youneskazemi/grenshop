@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getServerSession } from "@/lib/auth";
+import { saveStockAlertSettings } from "@/lib/catalog-sync";
 import {
   tgDeleteWebhook,
   tgGetMe,
@@ -8,11 +9,22 @@ import {
   tgSetMyCommands,
   tgSetWebhook,
 } from "@/lib/telegram/api";
+import {
+  getTelegramBotConfig,
+  saveTelegramBotConfig,
+} from "@/lib/telegram/config";
 import { getBotCommands } from "@/lib/telegram/i18n";
 import {
   getPublicAppUrl,
   isTelegramBotConfigured,
 } from "@/lib/telegram/notify";
+import {
+  countActiveBotAlertSubscribers,
+  countPendingRestockSubscriptions,
+  countTotalBotUsers,
+  sendBotAnnouncementBroadcast,
+  sendTestStockAlert,
+} from "@/lib/telegram/stock-alerts";
 
 async function requireAdmin() {
   const session = await getServerSession();
@@ -25,9 +37,51 @@ async function requireAdmin() {
   return null;
 }
 
-const TelegramAdminActionSchema = z.object({
-  action: z.enum(["sync_commands", "register_webhook", "delete_webhook"]),
-});
+const TelegramAdminActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("sync_commands") }),
+  z.object({ action: z.literal("register_webhook") }),
+  z.object({ action: z.literal("delete_webhook") }),
+  z.object({
+    action: z.literal("save_stock_alerts"),
+    enabled: z.boolean(),
+    minAdded: z.number().int().min(1).max(10_000),
+    cooldownMinutes: z.number().int().min(0).max(1440),
+  }),
+  z.object({
+    action: z.literal("save_config"),
+    botEnabled: z.boolean(),
+    supportUsername: z.string().max(120).optional().nullable(),
+    defaultLocale: z.enum(["en", "pt-BR"]),
+    welcomeMessageEn: z.string().max(600).optional().nullable(),
+    welcomeMessagePt: z.string().max(600).optional().nullable(),
+    maintenanceMessageEn: z.string().max(600).optional().nullable(),
+    maintenanceMessagePt: z.string().max(600).optional().nullable(),
+    adminTelegramIds: z.string().max(500).optional().nullable(),
+    defaultOptInNewUsers: z.boolean(),
+    stockAlertsEnabled: z.boolean(),
+    stockAlertsNotifyRestock: z.boolean(),
+    stockAlertsNotifyBackInStock: z.boolean(),
+    stockAlertsNotifyNewProduct: z.boolean(),
+    stockAlertsMinAdded: z.number().int().min(1).max(10_000),
+    stockAlertsCooldownMinutes: z.number().int().min(0).max(1440),
+    stockAlertsDigestThreshold: z.number().int().min(1).max(50),
+    notifyAdminsLowBalance: z.boolean(),
+    notifyAdminsSupplierErrors: z.boolean(),
+    notifyAdminsUnderpaid: z.boolean(),
+    notifyAdminsManualOrders: z.boolean(),
+    notifyCustomersDelivery: z.boolean(),
+    notifyCustomersWallet: z.boolean(),
+  }),
+  z.object({
+    action: z.literal("test_stock_alert"),
+  }),
+  z.object({
+    action: z.literal("send_broadcast"),
+    messageEn: z.string().min(1).max(3500),
+    messagePt: z.string().max(3500).optional().nullable(),
+    previewOnly: z.boolean().optional(),
+  }),
+]);
 
 export async function GET() {
   const denied = await requireAdmin();
@@ -39,7 +93,19 @@ export async function GET() {
   );
   const appUrl = getPublicAppUrl();
   const botUsername =
-    process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME?.trim() || null;
+    process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME?.trim() || "grenshopify_bot";
+
+  const [
+    settings,
+    totalBotUsers,
+    activeBotSubscribers,
+    pendingRestockSubscriptions,
+  ] = await Promise.all([
+    getTelegramBotConfig(),
+    countTotalBotUsers(),
+    countActiveBotAlertSubscribers(),
+    countPendingRestockSubscriptions(),
+  ]);
 
   let botInfo = null;
   let webhookInfo = null;
@@ -64,12 +130,79 @@ export async function GET() {
     appUrl,
     botInfo,
     webhookInfo,
+    settings,
+    stats: {
+      totalBotUsers,
+      activeBotSubscribers,
+      pendingRestockSubscriptions,
+    },
   });
 }
 
 export async function POST(request: NextRequest) {
   const denied = await requireAdmin();
   if (denied) return denied;
+
+  const body = await request.json().catch(() => null);
+  const parsed = TelegramAdminActionSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid Telegram bot action", details: parsed.error.flatten() },
+      { status: 400 }
+    );
+  }
+
+  const data = parsed.data;
+
+  if (data.action === "save_config") {
+    try {
+      const settings = await saveTelegramBotConfig({
+        botEnabled: data.botEnabled,
+        supportUsername: data.supportUsername,
+        defaultLocale: data.defaultLocale,
+        welcomeMessageEn: data.welcomeMessageEn,
+        welcomeMessagePt: data.welcomeMessagePt,
+        maintenanceMessageEn: data.maintenanceMessageEn,
+        maintenanceMessagePt: data.maintenanceMessagePt,
+        adminTelegramIds: data.adminTelegramIds,
+        defaultOptInNewUsers: data.defaultOptInNewUsers,
+        stockAlertsEnabled: data.stockAlertsEnabled,
+        stockAlertsNotifyRestock: data.stockAlertsNotifyRestock,
+        stockAlertsNotifyBackInStock: data.stockAlertsNotifyBackInStock,
+        stockAlertsNotifyNewProduct: data.stockAlertsNotifyNewProduct,
+        stockAlertsMinAdded: data.stockAlertsMinAdded,
+        stockAlertsCooldownMinutes: data.stockAlertsCooldownMinutes,
+        stockAlertsDigestThreshold: data.stockAlertsDigestThreshold,
+        notifyAdminsLowBalance: data.notifyAdminsLowBalance,
+        notifyAdminsSupplierErrors: data.notifyAdminsSupplierErrors,
+        notifyAdminsUnderpaid: data.notifyAdminsUnderpaid,
+        notifyAdminsManualOrders: data.notifyAdminsManualOrders,
+        notifyCustomersDelivery: data.notifyCustomersDelivery,
+        notifyCustomersWallet: data.notifyCustomersWallet,
+      });
+      return NextResponse.json({ ok: true, settings });
+    } catch (error) {
+      return NextResponse.json(
+        {
+          error:
+            error instanceof Error
+              ? error.message
+              : "Failed to save bot configuration",
+        },
+        { status: 400 }
+      );
+    }
+  }
+
+  if (data.action === "save_stock_alerts") {
+    await saveStockAlertSettings({
+      enabled: data.enabled,
+      minAdded: data.minAdded,
+      cooldownMinutes: data.cooldownMinutes,
+    });
+    const settings = await getTelegramBotConfig();
+    return NextResponse.json({ ok: true, settings });
+  }
 
   if (!isTelegramBotConfigured()) {
     return NextResponse.json(
@@ -78,18 +211,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const body = await request.json().catch(() => null);
-  const parsed = TelegramAdminActionSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: "Invalid Telegram bot action" },
-      { status: 400 }
-    );
-  }
-
-  const { action } = parsed.data;
-
-  if (action === "sync_commands") {
+  if (data.action === "sync_commands") {
     const enRes = await tgSetMyCommands(getBotCommands("en"));
     const ptRes = await tgSetMyCommands(getBotCommands("pt-BR"), "pt");
     if (!enRes.ok) {
@@ -105,7 +227,7 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  if (action === "register_webhook") {
+  if (data.action === "register_webhook") {
     const appUrl = getPublicAppUrl();
     const secret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() ?? "";
     if (!appUrl.startsWith("https://")) {
@@ -138,7 +260,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, webhookUrl });
   }
 
-  if (action === "delete_webhook") {
+  if (data.action === "delete_webhook") {
     const delRes = await tgDeleteWebhook(false);
     if (!delRes.ok) {
       return NextResponse.json(
@@ -147,6 +269,32 @@ export async function POST(request: NextRequest) {
       );
     }
     return NextResponse.json({ ok: true });
+  }
+
+  if (data.action === "test_stock_alert") {
+    const res = await sendTestStockAlert();
+    if (!res.ok) {
+      return NextResponse.json(
+        { error: res.error || "Failed to send test alert in bot" },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ ok: true, sentCount: res.sentCount });
+  }
+
+  if (data.action === "send_broadcast") {
+    const res = await sendBotAnnouncementBroadcast({
+      messageEn: data.messageEn,
+      messagePt: data.messagePt,
+      previewOnly: data.previewOnly,
+    });
+    if (!res.ok) {
+      return NextResponse.json(
+        { error: res.error || "Failed to send broadcast" },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json(res);
   }
 
   return NextResponse.json({ error: "Unsupported action" }, { status: 400 });

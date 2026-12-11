@@ -6,7 +6,9 @@ import { createWalletTopup, WalletError } from "@/lib/wallet/service";
 
 const CreateTopupSchema = z.object({
   amountUsd: z.number().finite().min(1).max(10_000),
-  network: z.enum(["BEP20", "TRC20", "ERC20", "POLYGON"]),
+  paymentMethodId: z.string().trim().min(1).max(64).optional(),
+  token: z.string().trim().min(1).max(32).optional(),
+  network: z.string().trim().min(1).max(32).optional(),
   idempotencyKey: z.string().min(8).max(128).optional(),
 });
 
@@ -30,6 +32,8 @@ export async function POST(request: NextRequest) {
     const topup = await createWalletTopup({
       userId: session.user.id,
       amountCents,
+      paymentMethodId: parsed.data.paymentMethodId,
+      token: parsed.data.token,
       network: parsed.data.network,
       customerEmail: session.user.email,
       idempotencyKey: parsed.data.idempotencyKey,

@@ -18,7 +18,9 @@ const CreateOrderSchema = z.object({
   productId: z.string().min(1),
   quantity: z.number().int().min(1).max(10),
   paymentMethod: z.enum(["crypto", "wallet"]).default("crypto"),
-  network: z.enum(["BEP20", "TRC20", "ERC20", "POLYGON"]).optional(),
+  paymentMethodId: z.string().trim().min(1).max(64).optional(),
+  token: z.string().trim().min(1).max(32).optional(),
+  network: z.string().trim().min(1).max(32).optional(),
   customerEmail: z.string().trim().email(),
   supplierInputs: SupplierInputsSchema.optional(),
   idempotencyKey: z.string().min(8).max(128).optional(),
@@ -39,10 +41,12 @@ export async function POST(request: NextRequest) {
       productId,
       quantity,
       paymentMethod,
+      paymentMethodId,
+      token,
+      network,
       customerEmail,
       supplierInputs,
     } = parsed.data;
-    const network = parsed.data.network ?? "BEP20";
     const normalizedEmail = customerEmail.toLowerCase();
     const idempotencyKey =
       parsed.data.idempotencyKey ?? crypto.randomUUID();
@@ -75,6 +79,8 @@ export async function POST(request: NextRequest) {
     const result = await createCryptoOrder({
       productId,
       quantity,
+      paymentMethodId,
+      token,
       network,
       customerEmail: normalizedEmail,
       userId: session?.user?.id ?? null,

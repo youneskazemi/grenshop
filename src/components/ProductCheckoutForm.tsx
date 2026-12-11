@@ -8,9 +8,9 @@ import type {
   CanbosoProductType,
   OrderSupplierInputs,
   SupplierPurchaseRequirements,
-  UsdtNetwork,
 } from "@/db/schema";
 import { formatPriceUsdt } from "@/lib/format";
+import type { PaymentMethodDTO } from "@/lib/payments/presets";
 import { NetworkIcon } from "@/components/NetworkIcon";
 
 interface ProductCheckoutFormProps {
@@ -20,18 +20,12 @@ interface ProductCheckoutFormProps {
   availableStock: number | null;
   defaultEmail?: string;
   walletBalanceCents?: number | null;
+  paymentMethods: PaymentMethodDTO[];
   supplierProvider?: string | null;
   supplierProductId?: string | null;
   supplierProductType?: CanbosoProductType | null;
   purchaseRequirements?: SupplierPurchaseRequirements | null;
 }
-
-const NETWORK_OPTIONS: { id: UsdtNetwork; label: string; hint: string }[] = [
-  { id: "BEP20", label: "USDT BEP20", hint: "BNB Smart Chain" },
-  { id: "TRC20", label: "USDT TRC20", hint: "Tron" },
-  { id: "ERC20", label: "USDT ERC20", hint: "Ethereum" },
-  { id: "POLYGON", label: "USDT Polygon", hint: "Polygon PoS" },
-];
 
 export function ProductCheckoutForm({
   productId,
@@ -40,6 +34,7 @@ export function ProductCheckoutForm({
   availableStock,
   defaultEmail = "",
   walletBalanceCents = null,
+  paymentMethods,
   supplierProvider = null,
   supplierProductId = null,
   supplierProductType = null,
@@ -83,7 +78,15 @@ export function ProductCheckoutForm({
       ? "wallet"
       : "crypto"
   );
-  const [network, setNetwork] = useState<UsdtNetwork>("BEP20");
+  const [selectedMethodId, setSelectedMethodId] = useState<string>(
+    paymentMethods[0]?.id ?? ""
+  );
+  const selectedCryptoMethod =
+    paymentMethods.find((m) => m.id === selectedMethodId) ??
+    paymentMethods[0] ??
+    null;
+  const noCryptoAvailable =
+    paymentMethod === "crypto" && paymentMethods.length === 0;
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -172,7 +175,12 @@ export function ProductCheckoutForm({
           productId,
           quantity: effectiveQty,
           paymentMethod,
-          ...(paymentMethod === "crypto" ? { network } : {}),
+          ...(paymentMethod === "crypto" && selectedCryptoMethod
+            ? {
+                paymentMethodId: selectedCryptoMethod.id,
+                network: selectedCryptoMethod.network,
+              }
+            : {}),
           customerEmail: trimmedEmail,
           ...(Object.keys(supplierInputs).length > 0 ? { supplierInputs } : {}),
           idempotencyKey,
@@ -439,39 +447,47 @@ export function ProductCheckoutForm({
           <legend className="text-sm font-semibold text-[var(--ink)]">
             {t("networkLabel")}
           </legend>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {NETWORK_OPTIONS.map((opt) => {
-              const selected = network === opt.id;
-              return (
-                <label
-                  key={opt.id}
-                  className={`min-h-12 px-3.5 py-2.5 rounded-lg border flex items-center gap-2.5 cursor-pointer transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[#7C3AED] ${
-                    selected
-                      ? "border-[#7C3AED] bg-[#7C3AED]/10 text-[var(--ink)]"
-                      : "border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[#8B5CF6]"
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="network"
-                    value={opt.id}
-                    checked={selected}
-                    onChange={() => setNetwork(opt.id)}
-                    className="sr-only"
-                  />
-                  <NetworkIcon network={opt.id} />
-                  <span className="flex flex-col">
-                    <span className="font-mono-code text-sm font-semibold">
-                      {opt.label}
+          {paymentMethods.length === 0 ? (
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--warning-bg)] text-[var(--warning-ink)] px-3.5 py-3 text-xs sm:text-sm">
+              {t("noCryptoMethods")}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {paymentMethods.map((opt) => {
+                const selected = selectedCryptoMethod?.id === opt.id;
+                return (
+                  <label
+                    key={opt.id}
+                    className={`min-h-12 px-3.5 py-2.5 rounded-lg border flex items-center gap-2.5 cursor-pointer transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[#7C3AED] ${
+                      selected
+                        ? "border-[#7C3AED] bg-[#7C3AED]/10 text-[var(--ink)]"
+                        : "border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[#8B5CF6]"
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="network"
+                      value={opt.id}
+                      checked={selected}
+                      onChange={() => setSelectedMethodId(opt.id)}
+                      className="sr-only"
+                    />
+                    <NetworkIcon network={opt.network} />
+                    <span className="flex flex-col">
+                      <span className="font-mono-code text-sm font-semibold">
+                        {opt.label}
+                      </span>
+                      {opt.networkHint && (
+                        <span className="text-xs text-[var(--ink-muted)]">
+                          {opt.networkHint}
+                        </span>
+                      )}
                     </span>
-                    <span className="text-xs text-[var(--ink-muted)]">
-                      {opt.hint}
-                    </span>
-                  </span>
-                </label>
-              );
-            })}
-          </div>
+                  </label>
+                );
+              })}
+            </div>
+          )}
         </fieldset>
       ) : (
         walletInsufficient && (
@@ -511,7 +527,7 @@ export function ProductCheckoutForm({
 
       <button
         type="submit"
-        disabled={submitting || outOfStock || walletInsufficient}
+        disabled={submitting || outOfStock || walletInsufficient || noCryptoAvailable}
         className="w-full min-h-12 px-5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white font-semibold text-sm transition-colors cursor-pointer"
       >
         {submitting

@@ -1,6 +1,15 @@
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { catalogFeedConfig, user } from "@/db/schema";
+import { getTelegramBotConfig } from "@/lib/telegram/config";
+
+export type AdminNotificationCategory =
+  | "low_balance"
+  | "supplier_error"
+  | "underpaid"
+  | "manual_order";
+
+export type CustomerNotificationCategory = "delivery" | "wallet";
 
 export const DEFAULT_LOW_BALANCE_THRESHOLD_CENTS = 2000;
 export const LOW_BALANCE_COOLDOWN_MS = 6 * 60 * 60 * 1000;
@@ -114,7 +123,7 @@ export async function sendTelegramMessage(
 
 export async function notifyAdminsTelegram(
   htmlText: string,
-  options?: { fetchImpl?: typeof fetch }
+  options?: { fetchImpl?: typeof fetch; category?: AdminNotificationCategory }
 ): Promise<{
   sent: number;
   failed: number;
@@ -130,7 +139,24 @@ export async function notifyAdminsTelegram(
     };
   }
 
-  const chatIds = getAdminTelegramChatIds();
+  const botConfig = await getTelegramBotConfig().catch(() => null);
+  if (botConfig && options?.category) {
+    const allowed =
+      options.category === "low_balance"
+        ? botConfig.notifyAdminsLowBalance
+        : options.category === "supplier_error"
+          ? botConfig.notifyAdminsSupplierErrors
+          : options.category === "underpaid"
+            ? botConfig.notifyAdminsUnderpaid
+            : botConfig.notifyAdminsManualOrders;
+    if (!allowed) {
+      return { sent: 0, failed: 0, errors: [], anyBlocked: false };
+    }
+  }
+
+  const chatIds = botConfig
+    ? botConfig.effectiveAdminTelegramIds
+    : getAdminTelegramChatIds();
   if (chatIds.length === 0) {
     return {
       sent: 0,
@@ -162,10 +188,23 @@ export async function notifyAdminsTelegram(
 export async function notifyUserTelegramByUserId(
   userId: string | null | undefined,
   htmlText: string,
-  options?: { fetchImpl?: typeof fetch }
+  options?: { fetchImpl?: typeof fetch; category?: CustomerNotificationCategory }
 ): Promise<{ sent: boolean; skipped?: boolean; error?: string }> {
   if (!userId || !isTelegramBotConfigured()) {
     return { sent: false, skipped: true };
+  }
+
+  if (options?.category) {
+    const botConfig = await getTelegramBotConfig().catch(() => null);
+    if (botConfig) {
+      const allowed =
+        options.category === "delivery"
+          ? botConfig.notifyCustomersDelivery
+          : botConfig.notifyCustomersWallet;
+      if (!allowed) {
+        return { sent: false, skipped: true };
+      }
+    }
   }
 
   try {
@@ -266,6 +305,7 @@ export async function checkAndNotifyLowCanbosoBalance(params: {
   ].filter(Boolean);
 
   const notifyRes = await notifyAdminsTelegram(lines.join("\n"), {
+    category: "low_balance",
     fetchImpl: params.fetchImpl,
   });
 

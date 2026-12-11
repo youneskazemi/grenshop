@@ -28,6 +28,12 @@ import {
 import { processPaymentWebhookEvent } from "@/lib/fulfillment/service";
 import { createCryptoOrder, OrderCreationError } from "@/lib/orders/create";
 import { getActivePaymentProviderName, getPaymentProvider } from "@/lib/payments";
+import { listEnabledPaymentMethods } from "@/lib/payments/methods";
+import {
+  formatMethodBadge,
+  formatNetworkDisplay,
+  type PaymentMethodDTO,
+} from "@/lib/payments/presets";
 import { signSandboxWebhook } from "@/lib/payments/sandbox";
 import {
   classifyProduct,
@@ -60,10 +66,20 @@ import {
   getBotDict,
 } from "@/lib/telegram/i18n";
 import {
+  getTelegramBotConfig,
+  type TelegramBotSettings,
+} from "@/lib/telegram/config";
+import {
   DEFAULT_LOW_BALANCE_THRESHOLD_CENTS,
   escapeTelegramHtml,
   getPublicAppUrl,
 } from "@/lib/telegram/notify";
+import {
+  isSubscribedToRestock,
+  setUserStockAlertsOptIn,
+  subscribeToRestock,
+  unsubscribeFromRestock,
+} from "@/lib/telegram/stock-alerts";
 import {
   ensureTelegramUser,
   getBotSession,
@@ -81,15 +97,60 @@ import {
 
 const PAGE_SIZE = 6;
 const ORDERS_PAGE_SIZE = 6;
-const VALID_NETWORKS: UsdtNetwork[] = ["BEP20", "TRC20", "ERC20", "POLYGON"];
 
-function getSupportUsername(): string {
-  const raw =
-    process.env.NEXT_PUBLIC_TELEGRAM_SUPPORT_USERNAME?.trim().replace(
-      /^@/,
-      ""
-    ) || "GrenShopSupport";
-  return raw;
+function buildPaymentMethodKeyboard(
+  methods: PaymentMethodDTO[],
+  prefix: "bp:pm" | "wt:pm",
+  cancelLabel: string
+): InlineKeyboardButton[][] {
+  const rows: InlineKeyboardButton[][] = [];
+  for (let i = 0; i < methods.length; i += 2) {
+    rows.push(
+      methods.slice(i, i + 2).map((m) => ({
+        text: m.label,
+        callback_data: `${prefix}:${m.id}`.slice(0, 64),
+      }))
+    );
+  }
+  rows.push([{ text: cancelLabel, callback_data: "bx" }]);
+  return rows;
+}
+
+async function sendMaintenanceReply(
+  chatId: number | string,
+  locale: BotLocale,
+  botConfig: TelegramBotSettings,
+  opts?: TelegramApiOptions
+) {
+  const isPt = locale === "pt-BR";
+  const d = getBotDict(locale);
+  const custom = isPt
+    ? botConfig.maintenanceMessagePt || botConfig.maintenanceMessageEn
+    : botConfig.maintenanceMessageEn || botConfig.maintenanceMessagePt;
+  const message =
+    custom ||
+    (isPt
+      ? "🛠 O bot GrenShop esta em manutencao rapida no momento. Tente novamente em breve ou fale com o suporte."
+      : "🛠 The GrenShop bot is temporarily paused for maintenance. Please try again shortly or message support.");
+  const supportUsername = botConfig.supportUsername;
+
+  return tgSendMessage(
+    chatId,
+    escapeTelegramHtml(message),
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: d.btnContactSupport(supportUsername),
+              url: `https://t.me/${supportUsername}`,
+            },
+          ],
+        ],
+      },
+    },
+    opts
+  );
 }
 
 function isPublicButtonUrl(url: string): boolean {
@@ -199,26 +260,44 @@ async function sendOrEdit(
 async function renderHome(params: {
   chatId: number | string;
   messageId?: number;
+  telegramId?: string;
   userId: string;
   locale: BotLocale;
+  stockAlertsOptIn?: boolean;
+  botConfig?: TelegramBotSettings;
   sendReplyKeyboard?: boolean;
   opts?: TelegramApiOptions;
 }) {
   const d = getBotDict(params.locale);
-  const [balanceCents, activeProducts] = await Promise.all([
-    getUserWalletBalance(params.userId),
-    listProductsWithStock(),
-  ]);
+  const [balanceCents, activeProducts, botSess, resolvedConfig] =
+    await Promise.all([
+      getUserWalletBalance(params.userId),
+      listProductsWithStock(),
+      params.stockAlertsOptIn === undefined && params.telegramId
+        ? getBotSession(params.telegramId)
+        : Promise.resolve(null),
+      params.botConfig
+        ? Promise.resolve(params.botConfig)
+        : getTelegramBotConfig(),
+    ]);
 
+  const alertsOn = params.stockAlertsOptIn ?? botSess?.stockAlertsOptIn ?? true;
   const appUrl = getPublicAppUrl();
   const webUrl = `${appUrl}/${params.locale}`;
+  const customWelcome =
+    params.locale === "pt-BR"
+      ? resolvedConfig.welcomeMessagePt || resolvedConfig.welcomeMessageEn
+      : resolvedConfig.welcomeMessageEn || resolvedConfig.welcomeMessagePt;
   const text = [
     `<b>${escapeTelegramHtml(d.homeTitle)}</b>`,
     escapeTelegramHtml(d.homeSubtitle),
+    customWelcome ? `\n💬 <i>${escapeTelegramHtml(customWelcome)}</i>` : null,
     ``,
     d.homeWalletLine(escapeTelegramHtml(formatPriceUsdt(balanceCents))),
     d.homeCatalogLine(activeProducts.length),
-  ].join("\n");
+  ]
+    .filter((line): line is string => line !== null)
+    .join("\n");
 
   const rows: InlineKeyboardButton[][] = [
     [
@@ -234,6 +313,11 @@ async function renderHome(params: {
   if (isPublicButtonUrl(webUrl)) {
     rows[rows.length - 1].push({ text: d.btnOpenWebsite, url: webUrl });
   }
+  rows.push([
+    alertsOn
+      ? { text: d.btnAlertsOn, callback_data: "sa:off" }
+      : { text: d.btnAlertsOff, callback_data: "sa:on" },
+  ]);
 
   if (params.sendReplyKeyboard) {
     await tgSendMessage(
@@ -466,6 +550,7 @@ async function renderCollectionProducts(params: {
 async function renderProductDetail(params: {
   chatId: number | string;
   messageId?: number;
+  telegramId?: string;
   locale: BotLocale;
   product: ProductWithStock;
   opts?: TelegramApiOptions;
@@ -526,6 +611,13 @@ async function renderProductDetail(params: {
   const outOfStock = p.availableStock !== null && p.availableStock <= 0;
   if (!outOfStock) {
     rows.push([{ text: d.btnBuyNow, callback_data: `b:${p.id}` }]);
+  } else if (params.telegramId) {
+    const subscribed = await isSubscribedToRestock(params.telegramId, p.id);
+    rows.push([
+      subscribed
+        ? { text: d.btnCancelNotify, callback_data: `ru:${p.id}` }
+        : { text: d.btnNotifyRestock, callback_data: `rn:${p.id}` },
+    ]);
   }
 
   const secondRow: InlineKeyboardButton[] = [];
@@ -834,7 +926,7 @@ async function renderOrderDetail(params: {
     d.orderDetailTitle(escapeTelegramHtml(ord.orderNumber)),
     ``,
     `📦 <b>${escapeTelegramHtml(title)}</b> (x${ord.quantity})`,
-    `💵 ${d.priceLabel}: <b>${escapeTelegramHtml(formatPriceUsdt(ord.totalPriceCents))}</b> (${escapeTelegramHtml(ord.network)})`,
+    `💵 ${d.priceLabel}: <b>${escapeTelegramHtml(formatPriceUsdt(ord.totalPriceCents))}</b> (${escapeTelegramHtml(formatMethodBadge(ord.currency, ord.network))})`,
     `💳 ${escapeTelegramHtml(payState)}`,
     `🚚 ${escapeTelegramHtml(fulfState)}`,
     ord.supplierOrderCode
@@ -845,7 +937,7 @@ async function renderOrderDetail(params: {
   if (ord.paymentStatus === "pending" && ord.network !== "WALLET") {
     lines.push("");
     lines.push(
-      `💵 Send: <code>${escapeTelegramHtml(ord.payAmount)}</code> <b>USDT</b>`
+      `💵 Send: <code>${escapeTelegramHtml(ord.payAmount)}</code> <b>${escapeTelegramHtml(ord.currency)}</b>`
     );
     lines.push(`📬 Address: <code>${escapeTelegramHtml(ord.payAddress)}</code>`);
   }
@@ -1263,7 +1355,8 @@ async function handleCryptoPaymentExecution(params: {
   dbEmail: string;
   contactEmail: string | null;
   locale: BotLocale;
-  network: UsdtNetwork;
+  paymentMethodId?: string;
+  network?: UsdtNetwork;
   state: TelegramBotSessionState;
   opts?: TelegramApiOptions;
 }) {
@@ -1293,6 +1386,7 @@ async function handleCryptoPaymentExecution(params: {
     const { order } = await createCryptoOrder({
       productId: params.state.productId,
       quantity: params.state.quantity ?? 1,
+      paymentMethodId: params.paymentMethodId,
       network: params.network,
       customerEmail: email,
       userId: params.userId,
@@ -1318,7 +1412,8 @@ async function handleCryptoPaymentExecution(params: {
       orderNumber: escapeTelegramHtml(order.orderNumber),
       title: escapeTelegramHtml(title),
       payAmount: escapeTelegramHtml(order.payAmount),
-      network: escapeTelegramHtml(order.network),
+      currency: escapeTelegramHtml(order.currency),
+      network: escapeTelegramHtml(formatNetworkDisplay(order.network)),
       payAddress: escapeTelegramHtml(order.payAddress),
       expiresMinutes,
     });
@@ -1387,7 +1482,8 @@ async function handleTopupExecution(params: {
   dbEmail: string;
   locale: BotLocale;
   amountCents: number;
-  network: UsdtNetwork;
+  paymentMethodId?: string;
+  network?: UsdtNetwork;
   opts?: TelegramApiOptions;
 }) {
   const d = getBotDict(params.locale);
@@ -1395,6 +1491,7 @@ async function handleTopupExecution(params: {
     const topup = await createWalletTopup({
       userId: params.userId,
       amountCents: params.amountCents,
+      paymentMethodId: params.paymentMethodId,
       network: params.network,
       customerEmail: params.dbEmail,
     });
@@ -1407,7 +1504,8 @@ async function handleTopupExecution(params: {
     const caption = d.topupInvoiceCaption({
       ref: escapeTelegramHtml(topup.referenceNumber),
       payAmount: escapeTelegramHtml(topup.payAmount),
-      network: escapeTelegramHtml(topup.network),
+      currency: escapeTelegramHtml(topup.currency),
+      network: escapeTelegramHtml(formatNetworkDisplay(topup.network)),
       payAddress: escapeTelegramHtml(topup.payAddress),
       expiresMinutes,
     });
@@ -1472,26 +1570,37 @@ async function handleTextMessage(
   rawText: string,
   opts?: TelegramApiOptions
 ) {
-  const dbUser = await ensureTelegramUser(tgUser);
-  const session = await getBotSession(
-    String(tgUser.id),
-    tgUser.language_code
-  );
+  const [dbUser, session, botConfig] = await Promise.all([
+    ensureTelegramUser(tgUser),
+    getBotSession(String(tgUser.id), tgUser.language_code),
+    getTelegramBotConfig(),
+  ]);
   const locale: BotLocale = session.locale === "pt-BR" ? "pt-BR" : "en";
   const d = getBotDict(locale);
   const text = rawText.trim();
   const telegramId = String(tgUser.id);
-  const isAdmin = dbUser.role === "admin" || isAdminTelegramId(telegramId);
+  const isAdmin =
+    dbUser.role === "admin" ||
+    isAdminTelegramId(telegramId) ||
+    botConfig.effectiveAdminTelegramIds.includes(telegramId);
+
+  if (!botConfig.botEnabled && !isAdmin) {
+    return sendMaintenanceReply(chatId, locale, botConfig, opts);
+  }
 
   // /start [deep_link]
   if (text.startsWith("/start")) {
     await resetBotWizard(telegramId);
     const payload = text.slice(6).trim();
+    if (payload === "shop") {
+      return renderCollectionsMenu({ chatId, locale, opts });
+    }
     if (payload.startsWith("p_")) {
       const prod = await getProductByIdWithStock(payload.slice(2));
       if (prod) {
         return renderProductDetail({
           chatId,
+          telegramId,
           locale,
           product: prod,
           opts,
@@ -1502,6 +1611,7 @@ async function handleTextMessage(
       if (prod) {
         return renderProductDetail({
           chatId,
+          telegramId,
           locale,
           product: prod,
           opts,
@@ -1510,8 +1620,10 @@ async function handleTextMessage(
     }
     return renderHome({
       chatId,
+      telegramId,
       userId: dbUser.id,
       locale,
+      stockAlertsOptIn: session.stockAlertsOptIn,
       sendReplyKeyboard: true,
       opts,
     });
@@ -1525,7 +1637,14 @@ async function handleTextMessage(
       { reply_markup: buildReplyKeyboard(locale) },
       opts
     );
-    return renderHome({ chatId, userId: dbUser.id, locale, opts });
+    return renderHome({
+      chatId,
+      telegramId,
+      userId: dbUser.id,
+      locale,
+      stockAlertsOptIn: session.stockAlertsOptIn,
+      opts,
+    });
   }
 
   if (text === "/shop" || text === "🛍 Shop" || text === "🛍 Loja") {
@@ -1613,8 +1732,29 @@ async function handleTextMessage(
     );
   }
 
+  if (text === "/alerts") {
+    const enabled = session.stockAlertsOptIn;
+    return tgSendMessage(
+      chatId,
+      d.alertsStatusText(enabled),
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              enabled
+                ? { text: d.btnAlertsOff, callback_data: "sa:off" }
+                : { text: d.btnAlertsOn, callback_data: "sa:on" },
+            ],
+            [{ text: d.btnBackHome, callback_data: "m:home" }],
+          ],
+        },
+      },
+      opts
+    );
+  }
+
   if (text === "/help" || text === "💬 Support" || text === "💬 Suporte") {
-    const supportUsername = getSupportUsername();
+    const supportUsername = botConfig.supportUsername;
     return tgSendMessage(
       chatId,
       d.helpText(
@@ -1787,6 +1927,21 @@ async function handleTextMessage(
       );
     }
     const amountCents = Math.round(numeric * 100);
+    const enabledMethods = await listEnabledPaymentMethods();
+    if (enabledMethods.length === 0) {
+      await resetBotWizard(telegramId);
+      return tgSendMessage(
+        chatId,
+        d.noCryptoMethodsMsg,
+        {
+          reply_markup: {
+            inline_keyboard: [[{ text: d.btnBackHome, callback_data: "m:home" }]],
+          },
+        },
+        opts
+      );
+    }
+
     await updateBotSession(telegramId, {
       step: "await_topup_network",
       state: { topupAmountCents: amountCents },
@@ -1797,17 +1952,11 @@ async function handleTextMessage(
       d.topupNetworkPrompt(escapeTelegramHtml(formatPriceUsdt(amountCents))),
       {
         reply_markup: {
-          inline_keyboard: [
-            [
-              { text: "BEP20", callback_data: "wt:net:BEP20" },
-              { text: "TRC20", callback_data: "wt:net:TRC20" },
-            ],
-            [
-              { text: "ERC20", callback_data: "wt:net:ERC20" },
-              { text: "POLYGON", callback_data: "wt:net:POLYGON" },
-            ],
-            [{ text: d.btnCancel, callback_data: "bx" }],
-          ],
+          inline_keyboard: buildPaymentMethodKeyboard(
+            enabledMethods,
+            "wt:pm",
+            d.btnCancel
+          ),
         },
       },
       opts
@@ -1817,8 +1966,10 @@ async function handleTextMessage(
   // Fallback: render home menu
   return renderHome({
     chatId,
+    telegramId,
     userId: dbUser.id,
     locale,
+    stockAlertsOptIn: session.stockAlertsOptIn,
     sendReplyKeyboard: true,
     opts,
   });
@@ -1837,21 +1988,81 @@ async function handleCallbackQuery(
   const telegramId = String(cb.from.id);
 
   // Acknowledge callback immediately to clear Telegram's loading spinner
-  await tgAnswerCallbackQuery(cb.id, undefined, false, opts);
+  // (restock notify / alert-toggle handlers answer with a custom toast below)
+  if (
+    !data.startsWith("rn:") &&
+    !data.startsWith("ru:") &&
+    data !== "sa:on" &&
+    data !== "sa:off"
+  ) {
+    await tgAnswerCallbackQuery(cb.id, undefined, false, opts);
+  }
 
-  const dbUser = await ensureTelegramUser(cb.from);
-  const session = await getBotSession(telegramId, cb.from.language_code);
+  const [dbUser, session, botConfig] = await Promise.all([
+    ensureTelegramUser(cb.from),
+    getBotSession(telegramId, cb.from.language_code),
+    getTelegramBotConfig(),
+  ]);
   const locale: BotLocale = session.locale === "pt-BR" ? "pt-BR" : "en";
   const d = getBotDict(locale);
-  const isAdmin = dbUser.role === "admin" || isAdminTelegramId(telegramId);
+  const isAdmin =
+    dbUser.role === "admin" ||
+    isAdminTelegramId(telegramId) ||
+    botConfig.effectiveAdminTelegramIds.includes(telegramId);
+
+  if (!botConfig.botEnabled && !isAdmin) {
+    return sendMaintenanceReply(chatId, locale, botConfig, opts);
+  }
 
   // Navigation menus
   if (data === "m:home" || data === "bx") {
     await resetBotWizard(telegramId);
-    if (data === "bx") {
-      return renderHome({ chatId, messageId, userId: dbUser.id, locale, opts });
+    return renderHome({
+      chatId,
+      messageId,
+      telegramId,
+      userId: dbUser.id,
+      locale,
+      stockAlertsOptIn: session.stockAlertsOptIn,
+      opts,
+    });
+  }
+
+  if (data === "sa:on" || data === "sa:off") {
+    const enabled = data === "sa:on";
+    await setUserStockAlertsOptIn(telegramId, enabled);
+    const toast = enabled ? d.alertsEnabledToast : d.alertsDisabledToast;
+    await tgAnswerCallbackQuery(cb.id, toast, false, opts);
+
+    const msgText = cb.message.text ?? "";
+    if (msgText.includes("GrenShop") && msgText.includes("Wallet")) {
+      return renderHome({
+        chatId,
+        messageId,
+        telegramId,
+        userId: dbUser.id,
+        locale,
+        stockAlertsOptIn: enabled,
+        opts,
+      });
     }
-    return renderHome({ chatId, messageId, userId: dbUser.id, locale, opts });
+    return tgSendMessage(
+      chatId,
+      d.alertsStatusText(enabled),
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              enabled
+                ? { text: d.btnAlertsOff, callback_data: "sa:off" }
+                : { text: d.btnAlertsOn, callback_data: "sa:on" },
+            ],
+            [{ text: d.btnBackHome, callback_data: "m:home" }],
+          ],
+        },
+      },
+      opts
+    );
   }
 
   if (data === "m:shop") {
@@ -1934,7 +2145,7 @@ async function handleCallbackQuery(
   }
 
   if (data === "m:help") {
-    const supportUsername = getSupportUsername();
+    const supportUsername = botConfig.supportUsername;
     return sendOrEdit(
       chatId,
       messageId,
@@ -1967,7 +2178,14 @@ async function handleCallbackQuery(
       { reply_markup: buildReplyKeyboard(nextLocale) },
       opts
     );
-    return renderHome({ chatId, userId: dbUser.id, locale: nextLocale, opts });
+    return renderHome({
+      chatId,
+      telegramId,
+      userId: dbUser.id,
+      locale: nextLocale,
+      stockAlertsOptIn: session.stockAlertsOptIn,
+      opts,
+    });
   }
 
   // Collections & brand filters
@@ -2012,7 +2230,44 @@ async function handleCallbackQuery(
         opts
       );
     }
-    return renderProductDetail({ chatId, messageId, locale, product: prod, opts });
+    return renderProductDetail({
+      chatId,
+      messageId,
+      telegramId,
+      locale,
+      product: prod,
+      opts,
+    });
+  }
+
+  if (data.startsWith("rn:") || data.startsWith("ru:")) {
+    const isSubscribe = data.startsWith("rn:");
+    const productId = data.slice(3);
+    const prod = await getProductByIdWithStock(productId);
+    if (!prod) {
+      await tgAnswerCallbackQuery(cb.id, d.productNotFound, false, opts);
+      return;
+    }
+    if (isSubscribe) {
+      await subscribeToRestock(telegramId, prod.id, locale);
+      await tgAnswerCallbackQuery(cb.id, d.notifySubscribedToast, false, opts);
+    } else {
+      await unsubscribeFromRestock(telegramId, prod.id);
+      await tgAnswerCallbackQuery(
+        cb.id,
+        d.notifyUnsubscribedToast,
+        false,
+        opts
+      );
+    }
+    return renderProductDetail({
+      chatId,
+      messageId,
+      telegramId,
+      locale,
+      product: prod,
+      opts,
+    });
   }
 
   if (data.startsWith("ps:") || data.startsWith("psp:")) {
@@ -2159,31 +2414,38 @@ async function handleCallbackQuery(
     );
     const mult = val.ok ? val.priceMultiplier : 1;
     const total = formatPriceUsdt(prod.priceCents * qty * mult);
+    const enabledMethods = await listEnabledPaymentMethods();
+    if (enabledMethods.length === 0) {
+      return sendOrEdit(
+        chatId,
+        messageId,
+        d.noCryptoMethodsMsg,
+        {
+          inline_keyboard: [[{ text: d.btnBackHome, callback_data: "m:home" }]],
+        },
+        opts
+      );
+    }
 
     return sendOrEdit(
       chatId,
       messageId,
       d.chooseNetworkTitle(escapeTelegramHtml(total)),
       {
-        inline_keyboard: [
-          [
-            { text: "USDT BEP20", callback_data: "bp:net:BEP20" },
-            { text: "USDT TRC20", callback_data: "bp:net:TRC20" },
-          ],
-          [
-            { text: "USDT ERC20", callback_data: "bp:net:ERC20" },
-            { text: "USDT Polygon", callback_data: "bp:net:POLYGON" },
-          ],
-          [{ text: d.btnCancel, callback_data: "bx" }],
-        ],
+        inline_keyboard: buildPaymentMethodKeyboard(
+          enabledMethods,
+          "bp:pm",
+          d.btnCancel
+        ),
       },
       opts
     );
   }
 
-  if (data.startsWith("bp:net:")) {
-    const net = data.slice(7) as UsdtNetwork;
-    if (!VALID_NETWORKS.includes(net)) return;
+  if (data.startsWith("bp:pm:") || data.startsWith("bp:net:")) {
+    const isMethodId = data.startsWith("bp:pm:");
+    const value = data.slice(isMethodId ? 6 : 7);
+    if (!value) return;
     return handleCryptoPaymentExecution({
       chatId,
       telegramId,
@@ -2191,7 +2453,7 @@ async function handleCallbackQuery(
       dbEmail: dbUser.email,
       contactEmail: session.contactEmail,
       locale,
-      network: net,
+      ...(isMethodId ? { paymentMethodId: value } : { network: value }),
       state: session.state,
       opts,
     });
@@ -2229,6 +2491,20 @@ async function handleCallbackQuery(
   if (data.startsWith("wt:amt:")) {
     const amountUsd = Number(data.slice(7));
     if (!Number.isFinite(amountUsd) || amountUsd < 1) return;
+    const enabledMethods = await listEnabledPaymentMethods();
+    if (enabledMethods.length === 0) {
+      await resetBotWizard(telegramId);
+      return sendOrEdit(
+        chatId,
+        messageId,
+        d.noCryptoMethodsMsg,
+        {
+          inline_keyboard: [[{ text: d.btnBackHome, callback_data: "m:home" }]],
+        },
+        opts
+      );
+    }
+
     const amountCents = Math.round(amountUsd * 100);
     await updateBotSession(telegramId, {
       step: "await_topup_network",
@@ -2239,25 +2515,20 @@ async function handleCallbackQuery(
       messageId,
       d.topupNetworkPrompt(escapeTelegramHtml(formatPriceUsdt(amountCents))),
       {
-        inline_keyboard: [
-          [
-            { text: "BEP20", callback_data: "wt:net:BEP20" },
-            { text: "TRC20", callback_data: "wt:net:TRC20" },
-          ],
-          [
-            { text: "ERC20", callback_data: "wt:net:ERC20" },
-            { text: "POLYGON", callback_data: "wt:net:POLYGON" },
-          ],
-          [{ text: d.btnCancel, callback_data: "bx" }],
-        ],
+        inline_keyboard: buildPaymentMethodKeyboard(
+          enabledMethods,
+          "wt:pm",
+          d.btnCancel
+        ),
       },
       opts
     );
   }
 
-  if (data.startsWith("wt:net:")) {
-    const net = data.slice(7) as UsdtNetwork;
-    if (!VALID_NETWORKS.includes(net) || !session.state.topupAmountCents) {
+  if (data.startsWith("wt:pm:") || data.startsWith("wt:net:")) {
+    const isMethodId = data.startsWith("wt:pm:");
+    const value = data.slice(isMethodId ? 6 : 7);
+    if (!value || !session.state.topupAmountCents) {
       return tgSendMessage(chatId, d.sessionExpired, undefined, opts);
     }
     return handleTopupExecution({
@@ -2267,7 +2538,7 @@ async function handleCallbackQuery(
       dbEmail: dbUser.email,
       locale,
       amountCents: session.state.topupAmountCents,
-      network: net,
+      ...(isMethodId ? { paymentMethodId: value } : { network: value }),
       opts,
     });
   }
