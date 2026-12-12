@@ -15,7 +15,10 @@ import {
 import {
   getTelegramBotConfig,
   saveTelegramBotConfig,
+  saveRequiredChannels,
 } from "@/lib/telegram/config";
+import { MAX_REQUIRED_CHANNELS, normalizeRequiredChannel } from "@/lib/telegram/channel-types";
+import { verifyRequiredChannelAccess } from "@/lib/telegram/required-channels";
 import { getBotCommands } from "@/lib/telegram/i18n";
 import {
   getPublicAppUrl,
@@ -42,6 +45,10 @@ async function requireAdmin() {
 
 const TelegramAdminActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("sync_commands") }),
+  z.object({
+    action: z.literal("save_required_channels"),
+    channels: z.array(z.object({ handle: z.string().max(80), enabled: z.boolean() })).max(MAX_REQUIRED_CHANNELS),
+  }),
   z.object({ action: z.literal("register_webhook") }),
   z.object({ action: z.literal("delete_webhook") }),
   z.object({ action: z.literal("set_menu_button") }),
@@ -172,6 +179,31 @@ export async function POST(request: NextRequest) {
   }
 
   const data = parsed.data;
+
+  if (data.action === "save_required_channels") {
+    if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      return NextResponse.json({ error: "Send channel settings as JSON." }, { status: 415 });
+    }
+    const channels = new Map<string, boolean>();
+    for (const { handle: input, enabled } of data.channels) {
+      const handle = normalizeRequiredChannel(input);
+      if (!handle || channels.has(handle)) {
+        return NextResponse.json({ error: "Enter a unique public @handle or t.me link for each channel." }, { status: 400 });
+      }
+      channels.set(handle, enabled);
+    }
+    const result = await verifyRequiredChannelAccess(
+      [...channels].filter(([, enabled]) => enabled).map(([handle]) => handle)
+    );
+    if (!result.ok) return NextResponse.json({ error: result.error }, { status: 422 });
+    const requiredChannels = Array.from(channels, ([handle, enabled]) => ({
+      handle,
+      enabled,
+      title: result.titles.get(handle),
+    }));
+    await saveRequiredChannels(requiredChannels);
+    return NextResponse.json({ requiredChannels });
+  }
 
   if (data.action === "save_config") {
     try {

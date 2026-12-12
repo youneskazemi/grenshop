@@ -93,8 +93,19 @@ Reference matching `.env.example`:
 | `ADMIN_TELEGRAM_IDS` | Comma-separated list of Telegram user IDs granted access to `/admin` and admin alerts |
 | `CANBOSO_API_KEY` | Optional Canboso Buyer API key (`tgb_...`) for live catalog sync, balance checks, and automated fulfillment |
 | `TELEGRAM_WEBHOOK_SECRET` | 32-byte random hex secret verifying `X-Telegram-Bot-Api-Secret-Token` on `POST /api/telegram/webhook` |
+| `TELEGRAM_REQUIRED_CHANNELS` | Optional fallback list of comma-separated public channel handles. Once you first save **Admin → Telegram Bot → Required channels**, the database list takes precedence, even if it is empty. |
 | `CRON_SECRET` | Optional bearer/header secret authorizing external cron calls to `GET/POST /api/cron/catalog-sync` |
 | `NEXT_PUBLIC_TELEGRAM_SUPPORT_USERNAME` | Telegram support handle shown in the bot Support/Help menu (default: `GrenShopSupport`) |
+
+### Required Telegram channels
+
+After updating the PostgreSQL schema (`pnpm db:push`), open **Admin → Telegram Bot → Required channels**. Add the storefront bot as an admin in each public channel, then add its `@handle` or `t.me` link and save. GrenShop checks the bot’s access to each active channel before saving. To pause a channel, clear **Required** and save; to turn the gate off entirely, pause or remove every channel and save. The bot uses the saved list on the next request, without a restart. Orders, wallet, and support stay open, and the website, Mini App, and scheduled channel posts are unaffected.
+
+### Telegram Free Drops
+
+Update the schema with `pnpm db:push` before deploying. In **Admin → Channels**, connect an active public channel and grant the storefront bot permission to post as an admin. Then open **Admin → Free Drops** to write an announcement, add a separate download description and custom button, attach a private file (up to 25 MB), and optionally add up to 10 public photos/videos (40 MB total). Save a draft and publish when ready. Telegram receives the media first, then the announcement with the claim button and a shareable link in the message itself. No website post is created.
+
+The bot checks membership in the drop’s channel on each claim and sends the file only in private chat. Pause claims in Admin to close the drop without taking down the announcement. Existing channel notification settings apply; Free Drops do not send a separate DM broadcast. Store uploads on a writable persistent mount shared by the web and bot processes (`TELEGRAM_MEDIA_DIR`, default `data/channel-media`); back it up along with PostgreSQL.
 
 ## Docker Deployment
 

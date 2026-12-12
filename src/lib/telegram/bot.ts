@@ -78,6 +78,8 @@ import {
   escapeTelegramHtml,
   getPublicAppUrl,
 } from "@/lib/telegram/notify";
+import { checkRequiredChannels } from "@/lib/telegram/required-channels";
+import { claimFreeDrop } from "@/lib/telegram/free-drops";
 import {
   isSubscribedToRestock,
   setUserStockAlertsOptIn,
@@ -276,6 +278,51 @@ async function sendOrEdit(
     if (res.ok) return res;
   }
   return tgSendMessage(chatId, htmlText, { reply_markup: keyboard }, opts);
+}
+
+const channelGateCopy: Record<BotLocale, [string, string, string, string]> = {
+  en: ["Join the channels below to open the shop.", "We couldn’t verify channel membership. Try again shortly.", "I’ve joined", "Join {name}"],
+  vi: ["Tham gia các kênh bên dưới để mở cửa hàng.", "Chưa thể xác minh tư cách thành viên. Vui lòng thử lại sau.", "Tôi đã tham gia", "Tham gia {name}"],
+  zh: ["加入以下频道后即可打开商店。", "暂时无法验证频道成员身份，请稍后重试。", "我已加入", "加入 {name}"],
+  ru: ["Подпишитесь на каналы ниже, чтобы открыть магазин.", "Не удалось проверить подписку. Попробуйте чуть позже.", "Подписка оформлена", "Подписаться на {name}"],
+  ko: ["상점을 열려면 아래 채널에 가입하세요.", "채널 가입 여부를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.", "가입했어요", "{name} 가입"],
+  fa: ["برای ورود به فروشگاه، در کانال‌های زیر عضو شوید.", "عضویت در کانال‌ها تأیید نشد. کمی بعد دوباره امتحان کنید.", "عضو شدم", "عضویت در {name}"],
+  hi: ["दुकान खोलने के लिए नीचे दिए गए चैनलों से जुड़ें।", "अभी चैनल की सदस्यता की पुष्टि नहीं हो सकी। थोड़ी देर बाद फिर कोशिश करें।", "मैं जुड़ चुका/चुकी हूँ", "{name} से जुड़ें"],
+  "pt-BR": ["Entre nos canais abaixo para abrir a loja.", "Não foi possível verificar sua inscrição. Tente novamente em instantes.", "Já entrei", "Entrar em {name}"],
+};
+
+function handleDropClaim(id: string, userId: number, chatId: number, locale: BotLocale, opts?: TelegramApiOptions) {
+  const [, , confirmLabel, joinButton] = channelGateCopy[locale];
+  return claimFreeDrop({ id, userId, chatId, locale, confirmLabel, joinLabel: (name) => joinButton.replace("{name}", () => name), opts });
+}
+
+async function showRequiredChannels(
+  userId: number,
+  chatId: number,
+  locale: BotLocale,
+  config: TelegramBotSettings,
+  opts?: TelegramApiOptions,
+  messageId?: number
+): Promise<boolean> {
+  const channels = new Map(config.requiredChannels.filter((channel) => channel.enabled)
+    .map(({ handle, title }) => [handle, title]));
+  const { missing, unavailable } = await checkRequiredChannels(userId, [...channels.keys()], opts);
+  if (!unavailable && !missing.length) return false;
+
+  const [join, retryLater, confirmJoined, joinButton] = channelGateCopy[locale];
+  const d = getBotDict(locale);
+  await sendOrEdit(chatId, messageId, unavailable ? retryLater : join, {
+    inline_keyboard: [
+      ...missing.map((channel) => [{
+        text: joinButton.replace("{name}", () => channels.get(channel) || channel),
+        url: `https://t.me/${channel.slice(1)}`,
+      }]),
+      [{ text: confirmJoined, callback_data: "join:check" }],
+      [{ text: d.btnWallet, callback_data: "m:wlt" }, { text: d.btnOrders, callback_data: "m:ords" }],
+      [{ text: d.replySupport, callback_data: "m:help" }, { text: d.replyLang, callback_data: "m:lang" }],
+    ],
+  }, opts);
+  return true;
 }
 
 async function renderHome(params: {
@@ -1623,6 +1670,18 @@ async function handleTextMessage(
     return sendMaintenanceReply(chatId, locale, botConfig, opts);
   }
 
+  const dropStart = text.match(/^\/start(?:@[\w]+)?\s+drop_([\w-]+)$/);
+  if (dropStart) return handleDropClaim(dropStart[1], tgUser.id, chatId, locale, opts);
+
+  const keepsAccountAccess =
+    ["/wallet", "/orders", "/help", "/lang", "/alerts", "/cancel"].includes(text) ||
+    replyAction === "wallet" || replyAction === "orders" ||
+    replyAction === "support" || replyAction === "lang" ||
+    (session.step === "await_topup_amount" && !text.startsWith("/") && !replyAction);
+  if (!isAdmin && !keepsAccountAccess && await showRequiredChannels(tgUser.id, chatId, locale, botConfig, opts)) {
+    return;
+  }
+
   // /start [deep_link]
   if (text.startsWith("/start")) {
     await resetBotWizard(telegramId);
@@ -2039,8 +2098,22 @@ async function handleCallbackQuery(
     return sendMaintenanceReply(chatId, locale, botConfig, opts);
   }
 
+  if (data.startsWith("drop:")) {
+    if (cb.message.chat.type !== "private") return;
+    return handleDropClaim(data.slice(5), cb.from.id, chatId, locale, opts);
+  }
+
+  const keepsAccountAccess = /^(?:wt:|o:|or:|ov:|os:|lg:|ru:|sa:)/.test(data) ||
+    ["m:wlt", "m:ords", "m:lang", "m:help", "bx"].includes(data);
+  if (!isAdmin && !keepsAccountAccess && await showRequiredChannels(
+    cb.from.id, chatId, locale, botConfig, opts, data === "join:check" ? messageId : undefined
+  )) {
+    if (data.startsWith("rn:")) await tgAnswerCallbackQuery(cb.id, undefined, false, opts);
+    return;
+  }
+
   // Navigation menus
-  if (data === "m:home" || data === "bx") {
+  if (data === "m:home" || data === "bx" || data === "join:check") {
     await resetBotWizard(telegramId);
     return renderHome({
       chatId,

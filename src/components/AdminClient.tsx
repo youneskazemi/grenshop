@@ -33,6 +33,7 @@ import {
 import { AdminPaymentMethodsPanel } from "./AdminPaymentMethodsPanel";
 import { AdminTelegramBotPanel } from "./AdminTelegramBotPanel";
 import { AdminChannelAutomationPanel } from "./AdminChannelAutomationPanel";
+import { AdminFreeDropsPanel } from "./AdminFreeDropsPanel";
 
 export type { AdminCatalogRow };
 
@@ -166,7 +167,7 @@ export function AdminClient({
   const tWallet = useTranslations("wallet");
 
   const [tab, setTab] = useState<
-    "queue" | "inventory" | "catalog" | "wallets" | "payments" | "telegram" | "channels"
+    "queue" | "inventory" | "catalog" | "wallets" | "payments" | "telegram" | "channels" | "drops"
   >("queue");
   const [orders, setOrders] = useState<AdminOrderRow[]>(initialOrders);
   const [inventory, setInventory] =
@@ -897,6 +898,20 @@ export function AdminClient({
           >
             <Megaphone size={16} weight="duotone" aria-hidden="true" />
             <span>{t("tabChannels")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "drops"}
+            onClick={() => setTab("drops")}
+            className={`min-h-11 px-4 rounded-md text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              tab === "drops"
+                ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent"
+            }`}
+          >
+            <Package size={16} weight="duotone" aria-hidden="true" />
+            <span>Free Drops</span>
           </button>
         </div>
 
@@ -2073,6 +2088,8 @@ export function AdminClient({
       {tab === "telegram" && <AdminTelegramBotPanel />}
 
       {tab === "channels" && <AdminChannelAutomationPanel />}
+
+      {tab === "drops" && <AdminFreeDropsPanel />}
     </div>
   );
 }

@@ -1,3 +1,16 @@
+export const MAX_REQUIRED_CHANNELS = 10;
+
+export interface RequiredChannel {
+  handle: string;
+  enabled: boolean;
+  title?: string;
+}
+
+export function normalizeRequiredChannel(input: string): string | null {
+  const match = input.trim().match(/^(?:@|https?:\/\/t\.me\/|t\.me\/)([a-z][a-z0-9_]{4,31})\/?$/i);
+  return match ? `@${match[1].toLowerCase()}` : null;
+}
+
 export interface ChannelPostButton {
   text: string;
   url: string;

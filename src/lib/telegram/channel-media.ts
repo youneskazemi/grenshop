@@ -3,14 +3,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { telegramChannelPosts } from "@/db/schema";
+import { telegramChannelPosts, telegramFreeDrops } from "@/db/schema";
 import {
   type ChannelPostMediaType,
   MAX_MEDIA_BYTES,
   MAX_PHOTO_BYTES,
 } from "@/lib/telegram/channel-types";
 
-const MEDIA_DIR = path.join(process.cwd(), "data", "channel-media");
+const MEDIA_DIR = process.env.TELEGRAM_MEDIA_DIR?.trim() || path.join(process.cwd(), "data", "channel-media");
 const SAFE_FILENAME_RE = /^[0-9a-f-]{36}\.[a-z0-9]{1,8}$/i;
 
 const PHOTO_EXT_MIME: Record<string, string> = {
@@ -214,6 +214,11 @@ export async function deleteChannelMediaIfUnused(
   if ((refCount?.count ?? 0) > 0) {
     return;
   }
+
+  const [dropRef] = await db.select({ id: telegramFreeDrops.id }).from(telegramFreeDrops)
+    .where(sql`${telegramFreeDrops.filePath} = ${filename} OR ${telegramFreeDrops.galleryMedia} @> ${JSON.stringify([{ filePath: filename }])}::jsonb`)
+    .limit(1);
+  if (dropRef) return;
 
   const fullPath = path.join(MEDIA_DIR, filename);
   await fs.unlink(fullPath).catch(() => null);

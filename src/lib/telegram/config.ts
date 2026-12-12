@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { telegramBotConfig } from "@/db/schema";
+import { normalizeRequiredChannel, type RequiredChannel } from "@/lib/telegram/channel-types";
 import { type BotLocale, normalizeBotLocale } from "@/lib/telegram/i18n";
 
 export const TELEGRAM_BOT_CONFIG_ID = "default";
@@ -14,6 +15,8 @@ export interface TelegramBotSettings {
   maintenanceMessageEn: string | null;
   maintenanceMessagePt: string | null;
   adminTelegramIdsRaw: string;
+  requiredChannels: RequiredChannel[];
+  requiredChannelsFromEnv: boolean;
   envAdminTelegramIds: string[];
   effectiveAdminTelegramIds: string[];
   defaultOptInNewUsers: boolean;
@@ -117,7 +120,14 @@ function mapConfigRowToSettings(
     new Set([...envAdminTelegramIds, ...dbAdminIds])
   );
 
+  const envChannels = (process.env.TELEGRAM_REQUIRED_CHANNELS ?? "")
+    .split(",")
+    .map((input) => input.trim().toLowerCase())
+    .filter(Boolean)
+    .map((input) => normalizeRequiredChannel(input) ?? input);
   return {
+    requiredChannels: row?.requiredChannels ?? [...new Set(envChannels)].map((handle) => ({ handle, enabled: true })),
+    requiredChannelsFromEnv: row?.requiredChannels == null && envChannels.length > 0,
     botEnabled: row?.botEnabled ?? true,
     supportUsername:
       row?.supportUsername?.trim() || getEnvDefaultSupportUsername(),
@@ -283,6 +293,13 @@ export async function saveTelegramBotConfig(
     .returning();
 
   return mapConfigRowToSettings(saved);
+}
+
+export async function saveRequiredChannels(requiredChannels: RequiredChannel[]): Promise<void> {
+  const values = { requiredChannels, updatedAt: new Date() };
+  await db.insert(telegramBotConfig)
+    .values({ id: TELEGRAM_BOT_CONFIG_ID, ...values })
+    .onConflictDoUpdate({ target: telegramBotConfig.id, set: values });
 }
 
 export async function getEffectiveAdminTelegramIds(): Promise<string[]> {

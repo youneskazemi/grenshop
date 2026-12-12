@@ -8,6 +8,7 @@ import {
   index,
 } from "drizzle-orm/pg-core";
 import type { AppLocale } from "@/i18n/routing";
+import type { RequiredChannel } from "@/lib/telegram/channel-types";
 
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
@@ -418,6 +419,7 @@ export const telegramBotConfig = pgTable("telegram_bot_config", {
   maintenanceMessageEn: text("maintenance_message_en"),
   maintenanceMessagePt: text("maintenance_message_pt"),
   adminTelegramIds: text("admin_telegram_ids"),
+  requiredChannels: jsonb("required_channels").$type<RequiredChannel[]>(),
   defaultOptInNewUsers: boolean("default_opt_in_new_users")
     .notNull()
     .default(true),
@@ -456,6 +458,36 @@ export const telegramBotConfig = pgTable("telegram_bot_config", {
   notifyCustomersWallet: boolean("notify_customers_wallet")
     .notNull()
     .default(true),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export interface TelegramFreeDropMedia {
+  mediaType: "photo" | "video";
+  filePath: string;
+  fileName: string;
+  fileMimeType: string;
+  fileSizeBytes: number;
+}
+
+export const telegramFreeDrops = pgTable("telegram_free_drops", {
+  id: text("id").primaryKey(),
+  title: text("title").notNull(),
+  preview: text("preview").notNull(),
+  announcement: text("announcement").notNull(),
+  claimButtonText: text("claim_button_text").notNull(),
+  channelId: text("channel_id").notNull(),
+  channelChatId: text("channel_chat_id").notNull(),
+  channelTitle: text("channel_title").notNull(),
+  channelUsername: text("channel_username").notNull(),
+  filePath: text("file_path").notNull(),
+  fileName: text("file_name").notNull(),
+  fileMimeType: text("file_mime_type").notNull(),
+  fileSizeBytes: integer("file_size_bytes").notNull(),
+  galleryMedia: jsonb("gallery_media").$type<TelegramFreeDropMedia[]>().notNull().default([]),
+  gallerySent: boolean("gallery_sent").notNull().default(false),
+  announcementMessageId: integer("announcement_message_id"),
+  status: text("status").$type<"draft" | "publishing" | "published" | "paused">().notNull().default("draft"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 

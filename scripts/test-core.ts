@@ -67,7 +67,10 @@ import {
   SUPPORTED_BOT_LOCALES,
 } from "../src/lib/telegram/i18n";
 import { verifyTelegramWebhookSecret } from "../src/lib/telegram/api";
+import { formatDropAnnouncement, getDropClaimUrl } from "../src/lib/telegram/free-drop-types";
 import { handleTelegramUpdate } from "../src/lib/telegram/bot";
+import { normalizeRequiredChannel } from "../src/lib/telegram/channel-types";
+import { verifyRequiredChannelAccess } from "../src/lib/telegram/required-channels";
 import {
   checkAndNotifyLowCanbosoBalance,
   escapeTelegramHtml,
@@ -77,6 +80,7 @@ import {
 } from "../src/lib/telegram/notify";
 import {
   getTelegramBotConfig,
+  saveRequiredChannels,
   saveTelegramBotConfig,
 } from "../src/lib/telegram/config";
 import {
@@ -134,11 +138,16 @@ import {
 } from "../src/lib/wallet/service";
 
 async function runTests() {
+  const claimUrl = getDropClaimUrl("grenshopify_bot", "b7f9ca09-5206-4938-83ee-445baa7d771f");
+  assert.equal(claimUrl, "https://t.me/grenshopify_bot?start=drop_b7f9ca09-5206-4938-83ee-445baa7d771f");
+  assert.equal(formatDropAnnouncement("**Free** & <raw> *kit* `code`", claimUrl), `<b>Free</b> &amp; &lt;raw&gt; <i>kit</i> <code>code</code>\n\n${claimUrl}`);
+  assert.throws(() => formatDropAnnouncement("&".repeat(900), claimUrl), /Shorten the announcement/);
   // Prevent sections 1-9 from sending real Telegram DMs or background syncs during automated tests.
   const prevTelegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
   const prevAdminTelegramIds = process.env.ADMIN_TELEGRAM_IDS;
   const prevDisableBgSync = process.env.DISABLE_BACKGROUND_CATALOG_SYNC;
   delete process.env.TELEGRAM_BOT_TOKEN;
+  delete process.env.TELEGRAM_REQUIRED_CHANNELS;
   process.env.DISABLE_BACKGROUND_CATALOG_SYNC = "1";
 
   try {
@@ -1632,6 +1641,81 @@ async function runTests() {
   });
 
   try {
+    const savedChannels = process.env.TELEGRAM_REQUIRED_CHANNELS;
+    const [previousChannelConfig] = await db.select().from(telegramBotConfig).where(eq(telegramBotConfig.id, "default"));
+    try {
+      assert.equal(normalizeRequiredChannel("https://t.me/TestPartner"), "@testpartner");
+      assert.equal(normalizeRequiredChannel("https://t.me/+PrivateInvite"), null);
+      assert.equal(normalizeRequiredChannel("https://t.me/TestPartner/123"), null);
+      let botChannelStatus = "member";
+      const botAccessFetch: typeof fetch = async (input, init) => {
+        const method = String(input).split("/").at(-1);
+        if (method === "getMe") return Response.json({ ok: true, result: { id: 700 } });
+        if (method === "getChat") return Response.json({ ok: true, result: { id: -10012345, type: "channel", title: "Partner News" } });
+        assert.equal(method, "getChatMember");
+        assert.deepEqual(JSON.parse(String(init?.body)), { chat_id: -10012345, user_id: 700 });
+        return Response.json({ ok: true, result: { status: botChannelStatus } });
+      };
+      const denied = await verifyRequiredChannelAccess(["@testpartner"], { fetchImpl: botAccessFetch });
+      assert.equal(denied.ok, false);
+      assert.match(denied.error, /Make the bot an admin/);
+      botChannelStatus = "administrator";
+      const verified = await verifyRequiredChannelAccess(["@testpartner"], { fetchImpl: botAccessFetch });
+      assert.equal(verified.ok, true);
+      assert.equal(verified.titles.get("@testpartner"), "Partner News");
+
+      process.env.TELEGRAM_REQUIRED_CHANNELS = "@EnvironmentFallback";
+      const configured = [{ handle: "@testownnews", enabled: true }, { handle: "@testpartner", enabled: true, title: "Partner News" }, { handle: "@testpaused", enabled: false }];
+      await saveRequiredChannels(configured);
+      assert.deepEqual((await getTelegramBotConfig()).requiredChannels, configured);
+      let partnerStatus = "left";
+      let membershipUnavailable = false;
+      const gateFetch: typeof fetch = async (input, init) => {
+        if (!String(input).endsWith("/getChatMember")) return mockBotFetch(input, init);
+        const body = JSON.parse(String(init?.body));
+        assert.equal(body.user_id, Number(botTestTgId));
+        assert.ok(["@testownnews", "@testpartner"].includes(body.chat_id));
+        if (membershipUnavailable) return Response.json({ ok: false }, { status: 429 });
+        return Response.json({ ok: true, result: {
+          status: body.chat_id === "@testpartner" ? partnerStatus : "member",
+        } });
+      };
+      const gateOptions = { fetchImpl: gateFetch };
+      await handleTelegramUpdate(mkMsgUpdate(botTestTgId, "/start shop"), gateOptions);
+      assert.ok(capturedTgCalls.some((c) => c.bodyText?.includes("https://t.me/testpartner") && c.bodyText.includes("Join Partner News")));
+      assert.ok(!capturedTgCalls.some((c) => c.bodyText?.includes("https://t.me/testownnews")));
+      capturedTgCalls.length = 0;
+      await handleTelegramUpdate(mkCbUpdate(botTestTgId, "bp:wlt"), gateOptions);
+      assert.ok(capturedTgCalls.some((c) => c.bodyText?.includes("join:check")));
+      capturedTgCalls.length = 0;
+      await handleTelegramUpdate(mkMsgUpdate(botTestTgId, "/wallet"), gateOptions);
+      await handleTelegramUpdate(mkCbUpdate(botTestTgId, "m:ords"), gateOptions);
+      assert.ok(capturedTgCalls.some((c) => c.method === "sendMessage"));
+      assert.ok(capturedTgCalls.some((c) => c.method === "editMessageText"));
+      assert.ok(!capturedTgCalls.some((c) => c.bodyText?.includes("join:check")));
+      capturedTgCalls.length = 0;
+      membershipUnavailable = true;
+      await handleTelegramUpdate(mkCbUpdate(botTestTgId, "join:check"), gateOptions);
+      assert.ok(capturedTgCalls.some((c) => c.bodyText?.includes("verify channel membership")));
+      capturedTgCalls.length = 0;
+      membershipUnavailable = false;
+      partnerStatus = "member";
+      await handleTelegramUpdate(mkCbUpdate(botTestTgId, "join:check"), gateOptions);
+      assert.ok(capturedTgCalls.some((c) => c.method === "editMessageText" && c.bodyText?.includes("GrenShop")));
+      assert.ok(!capturedTgCalls.some((c) => c.bodyText?.includes("join:check")));
+      await saveRequiredChannels([]);
+      assert.deepEqual((await getTelegramBotConfig()).requiredChannels, []);
+    } finally {
+      if (previousChannelConfig) {
+        await db.update(telegramBotConfig).set({ requiredChannels: previousChannelConfig.requiredChannels, updatedAt: previousChannelConfig.updatedAt }).where(eq(telegramBotConfig.id, "default"));
+      } else {
+        await db.delete(telegramBotConfig).where(eq(telegramBotConfig.id, "default"));
+      }
+      if (savedChannels === undefined) delete process.env.TELEGRAM_REQUIRED_CHANNELS;
+      else process.env.TELEGRAM_REQUIRED_CHANNELS = savedChannels;
+      capturedTgCalls.length = 0;
+    }
+
     // /start + browse shop + product detail
     await handleTelegramUpdate(mkMsgUpdate(botTestTgId, "/start"), {
       fetchImpl: mockBotFetch,
@@ -2223,6 +2307,8 @@ async function runTests() {
     assert.equal(belowThreshold.skippedThreshold, 1);
     assert.equal(belowThreshold.botSent, 0);
 
+    // A targeted DM alone need not set the broadcast cooldown. Seed the prior broadcast explicitly.
+    await db.update(products).set({ lastStockAlertAt: new Date() }).where(eq(products.id, saProdId));
     const inCooldown = await dispatchStockAlertEvents(
       [
         {

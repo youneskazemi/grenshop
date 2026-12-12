@@ -10,6 +10,8 @@ import {
 } from "@phosphor-icons/react";
 import { useTranslations } from "next-intl";
 import { type AppLocale, isAppLocale, LOCALE_META } from "@/i18n/routing";
+import { AdminRequiredChannels } from "@/components/AdminRequiredChannels";
+import type { RequiredChannel } from "@/lib/telegram/channel-types";
 
 interface BotSettingsDTO {
   botEnabled: boolean;
@@ -20,6 +22,8 @@ interface BotSettingsDTO {
   maintenanceMessageEn: string | null;
   maintenanceMessagePt: string | null;
   adminTelegramIdsRaw: string;
+  requiredChannels: RequiredChannel[];
+  requiredChannelsFromEnv: boolean;
   envAdminTelegramIds: string[];
   effectiveAdminTelegramIds: string[];
   defaultOptInNewUsers: boolean;
@@ -526,6 +530,14 @@ export function AdminTelegramBotPanel() {
           </div>
         </div>
       </section>
+
+      {status && (
+        <AdminRequiredChannels
+          key={JSON.stringify([status.settings.requiredChannelsFromEnv, status.settings.requiredChannels])}
+          initialChannels={status.settings.requiredChannels}
+          fromEnv={status.settings.requiredChannelsFromEnv}
+        />
+      )}
 
       {/* Cards 2-4: Unified Bot Settings Form */}
       <form onSubmit={handleSaveConfig} className="space-y-6">

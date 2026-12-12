@@ -326,6 +326,8 @@ export async function tgSendMediaBuffer(
   extra?: {
     reply_markup?: InlineKeyboardMarkup;
     disable_notification?: boolean;
+    plainCaption?: boolean;
+    protectContent?: boolean;
   },
   options?: TelegramApiOptions
 ): Promise<{
@@ -356,8 +358,9 @@ export async function tgSendMediaBuffer(
   );
   if (caption) {
     form.append("caption", caption.slice(0, 1024));
-    form.append("parse_mode", "HTML");
+    if (!extra?.plainCaption) form.append("parse_mode", "HTML");
   }
+  if (extra?.protectContent) form.append("protect_content", "true");
   if (extra?.disable_notification !== undefined) {
     form.append("disable_notification", String(extra.disable_notification));
   }
@@ -398,6 +401,41 @@ export async function tgSendMediaBuffer(
     const msg =
       err instanceof Error ? err.message : `Telegram ${endpoint} failed`;
     return { ok: false, error: redactTelegramToken(msg) };
+  }
+}
+
+export async function tgSendMediaGroupBuffer(
+  chatId: number | string,
+  items: Array<{ mediaType: "photo" | "video"; buffer: Buffer; filename: string; mimeType: string }>,
+  options?: TelegramApiOptions
+): Promise<{ ok: boolean; result?: TelegramMessage[]; error?: string }> {
+  const token = getBotToken();
+  if (!token) return { ok: false, error: "TELEGRAM_BOT_TOKEN is not configured" };
+  if (items.length < 2 || items.length > 10) return { ok: false, error: "A media group needs 2 to 10 items" };
+
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append("media", JSON.stringify(items.map((item, index) => ({
+    type: item.mediaType,
+    media: `attach://file${index}`,
+  }))));
+  items.forEach((item, index) => form.append(
+    `file${index}`,
+    new Blob([new Uint8Array(item.buffer)], { type: item.mimeType }),
+    item.filename,
+  ));
+
+  try {
+    const response = await (options?.fetchImpl ?? fetch)(
+      `https://api.telegram.org/bot${token}/sendMediaGroup`,
+      { method: "POST", body: form, redirect: "error", signal: AbortSignal.timeout(options?.timeoutMs ?? 45_000) },
+    );
+    const json = await response.json().catch(() => null) as { ok?: boolean; result?: TelegramMessage[]; description?: string } | null;
+    if (response.ok && json?.ok) return { ok: true, result: json.result };
+    const description = json?.description?.trim() || `HTTP ${response.status}`;
+    return { ok: false, error: redactTelegramToken(description) };
+  } catch (error) {
+    return { ok: false, error: redactTelegramToken(error instanceof Error ? error.message : "Telegram sendMediaGroup failed") };
   }
 }
 
