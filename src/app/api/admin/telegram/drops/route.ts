@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
@@ -7,9 +7,9 @@ import { telegramChannels, telegramFreeDrops } from "@/db/schema";
 import { getServerSession } from "@/lib/auth";
 import { getPublicTelegramBotHandle } from "@/lib/public-links";
 import { callTelegramApi, tgGetChat, tgGetMe, tgSendMediaBuffer, tgSendMediaGroupBuffer, tgSendMessage } from "@/lib/telegram/api";
-import { isValidSafeMediaFilename, readChannelMediaFile } from "@/lib/telegram/channel-media";
+import { deleteChannelMediaIfUnused, isValidSafeMediaFilename, readChannelMediaFile } from "@/lib/telegram/channel-media";
 import { MAX_MEDIA_BYTES } from "@/lib/telegram/channel-types";
-import { formatDropAnnouncement, getDropClaimUrl, MAX_DROP_GALLERY_BYTES } from "@/lib/telegram/free-drop-types";
+import { formatDropAnnouncement, formatDropCaption, getDropChannelMessageIds, getDropClaimUrl, MAX_DROP_CLAIM_WINDOW_MINUTES, MAX_DROP_GALLERY_BYTES } from "@/lib/telegram/free-drop-types";
 import { redactTelegramToken } from "@/lib/telegram/notify";
 
 async function requireAdmin() {
@@ -30,24 +30,49 @@ const DropFields = FileFields.extend({
   announcement: z.string().trim().min(1).max(3500),
   claimButtonText: z.string().trim().min(1).max(64),
   channelId: z.string().uuid(),
-  galleryMedia: z.array(FileFields.extend({ mediaType: z.enum(["photo", "video"]) })).max(10),
+  claimWindowMinutes: z.number().int().positive().max(MAX_DROP_CLAIM_WINDOW_MINUTES).nullable().default(null),
+  galleryMedia: z.array(FileFields.extend({
+    mediaType: z.enum(["photo", "video"]),
+    videoMetadata: z.object({
+      width: z.number().int().positive().max(32_768),
+      height: z.number().int().positive().max(32_768),
+      duration: z.number().int().nonnegative().max(2_147_483_647).optional(),
+    }).optional(),
+  })).max(10),
 });
 const Action = z.discriminatedUnion("action", [
   DropFields.extend({ action: z.literal("create") }),
   DropFields.extend({ action: z.literal("update"), id: z.string().uuid() }),
   z.object({ action: z.literal("publish"), id: z.string().uuid() }),
   z.object({ action: z.literal("pause"), id: z.string().uuid(), paused: z.boolean() }),
-  z.object({ action: z.literal("delete"), id: z.string().uuid() }),
+  z.object({ action: z.literal("delete"), id: z.string().uuid(), channelPostRemoved: z.boolean().optional() }),
 ]);
 
 async function readUpload(file: z.infer<typeof FileFields>, type: "document" | "photo" | "video") {
   const ext = file.filePath.split(".").pop()!.toLowerCase();
+  if (type === "video" && ext !== "mp4") throw new Error(`Replace ${file.fileName} with an MP4 for Telegram video playback.`);
   const allowed = type === "photo" ? ["jpg", "jpeg", "png", "webp", "gif"]
-    : type === "video" ? ["mp4", "mov", "webm"] : ["pdf", "zip", "txt", "csv", "json", "docx", "xlsx", "md"];
+    : type === "video" ? ["mp4"] : ["pdf", "zip", "txt", "csv", "json", "docx", "xlsx", "md"];
   if (!allowed.includes(ext)) throw new Error(`Unsupported ${type} format: ${file.fileName}`);
   const saved = await readChannelMediaFile(file.filePath);
   if (!saved || saved.buffer.length !== file.fileSizeBytes) throw new Error(`Upload ${file.fileName} again. The saved file is missing or has changed.`);
   return saved;
+}
+
+function isFastStartMp4(buffer: Buffer) {
+  // Streaming requires the movie metadata box before the first media data box.
+  for (let offset = 0; offset + 8 <= buffer.length;) {
+    const type = buffer.toString("ascii", offset + 4, offset + 8);
+    let size = buffer.readUInt32BE(offset);
+    const headerSize = size === 1 ? 16 : 8;
+    if (offset + headerSize > buffer.length) return false;
+    if (size === 1) size = Number(buffer.readBigUInt64BE(offset + 8));
+    if (size === 0) size = buffer.length - offset;
+    if (size < headerSize || size > buffer.length - offset || type === "mdat") return false;
+    if (type === "moov") return true;
+    offset += size;
+  }
+  return false;
 }
 
 async function getDropChannel(chatId: string) {
@@ -101,7 +126,13 @@ export async function POST(request: NextRequest) {
       if (!channel) throw new Error("Choose an active Telegram channel.");
       const target = await getDropChannel(channel.chatId);
       const id = action === "update" ? data.id : crypto.randomUUID();
-      formatDropAnnouncement(fields.announcement, getDropClaimUrl(getPublicTelegramBotHandle(), id));
+      const claimUrl = getDropClaimUrl(getPublicTelegramBotHandle(), id);
+      const previewDeadline = fields.claimWindowMinutes ? new Date() : null;
+      if (galleryMedia.length) {
+        formatDropCaption(fields.announcement, claimUrl, galleryMedia.length > 1 ? fields.claimButtonText : undefined, previewDeadline);
+      } else {
+        formatDropAnnouncement(fields.announcement, claimUrl, previewDeadline);
+      }
       const values = {
         ...fields, galleryMedia, fileMimeType: download.mimeType, gallerySent: false,
         channelChatId: String(target.id), channelTitle: target.title || channel.name,
@@ -119,15 +150,42 @@ export async function POST(request: NextRequest) {
     }
 
     if (data.action === "delete") {
-      const [drop] = await db.delete(telegramFreeDrops).where(and(eq(telegramFreeDrops.id, data.id), eq(telegramFreeDrops.status, "draft"), eq(telegramFreeDrops.gallerySent, false))).returning({ id: telegramFreeDrops.id });
-      if (!drop) return NextResponse.json({ error: "Only drafts that haven’t sent media can be deleted." }, { status: 409 });
+      const [existing] = await db.select().from(telegramFreeDrops).where(eq(telegramFreeDrops.id, data.id)).limit(1);
+      if (!existing || existing.status === "publishing") {
+        return NextResponse.json({ error: "This drop was already deleted or is being published." }, { status: 409 });
+      }
+      const messageIds = getDropChannelMessageIds(existing);
+      if (!messageIds && !data.channelPostRemoved) {
+        return NextResponse.json({ error: "Remove the original post and attachments in Telegram, then confirm removal in Admin." }, { status: 409 });
+      }
+      if (messageIds?.length || existing.status !== "draft" || existing.gallerySent) {
+        if (existing.status !== "deleting") {
+          const [locked] = await db.update(telegramFreeDrops).set({ status: "deleting", updatedAt: new Date() })
+            .where(and(eq(telegramFreeDrops.id, data.id), eq(telegramFreeDrops.status, existing.status)))
+            .returning({ id: telegramFreeDrops.id });
+          if (!locked) return NextResponse.json({ error: "Drop status changed. Refresh the list and try again." }, { status: 409 });
+        }
+        if (messageIds?.length && !data.channelPostRemoved) {
+          const sent = await callTelegramApi<boolean>("deleteMessages", { chat_id: existing.channelChatId, message_ids: messageIds });
+          if (!sent.ok || sent.result !== true) {
+            throw new Error(`Claims are closed, but Telegram could not remove the post. ${sent.error ?? ""} Try again or remove it in Telegram and confirm here.`);
+          }
+        }
+      }
+      const status = existing.status === "draft" && !existing.gallerySent && messageIds?.length === 0 ? "draft" : "deleting";
+      const [drop] = await db.delete(telegramFreeDrops).where(and(eq(telegramFreeDrops.id, data.id), eq(telegramFreeDrops.status, status)))
+        .returning({ filePath: telegramFreeDrops.filePath, galleryMedia: telegramFreeDrops.galleryMedia });
+      if (!drop) return NextResponse.json({ error: "Drop status changed. Refresh the list." }, { status: 409 });
+      const files = new Set([drop.filePath, ...drop.galleryMedia.map((item) => item.filePath)]);
+      await Promise.allSettled([...files].map(deleteChannelMediaIfUnused));
       return NextResponse.json({ ok: true });
     }
 
     if (data.action === "pause") {
       const [drop] = await db.update(telegramFreeDrops).set({ status: data.paused ? "paused" : "published", updatedAt: new Date() })
-        .where(and(eq(telegramFreeDrops.id, data.id), eq(telegramFreeDrops.status, data.paused ? "published" : "paused"))).returning();
-      if (!drop) return NextResponse.json({ error: "Drop status changed. Refresh and try again." }, { status: 409 });
+        .where(and(eq(telegramFreeDrops.id, data.id), eq(telegramFreeDrops.status, data.paused ? "published" : "paused"),
+          or(isNull(telegramFreeDrops.expiresAt), gt(telegramFreeDrops.expiresAt, new Date())))).returning();
+      if (!drop) return NextResponse.json({ error: "This drop expired or its status changed. Refresh the list." }, { status: 409 });
       return NextResponse.json({ drop });
     }
 
@@ -141,25 +199,48 @@ export async function POST(request: NextRequest) {
       if (!enabledChannel) throw new Error("Enable the selected Telegram channel before publishing.");
       const [, channel] = await Promise.all([readUpload(claimed, "document"), getDropChannel(claimed.channelChatId)]);
       const claimUrl = getDropClaimUrl(getPublicTelegramBotHandle(), claimed.id);
-      const content = formatDropAnnouncement(claimed.announcement, claimUrl);
+      const expiresAt = claimed.claimWindowMinutes
+        ? new Date(Math.floor(Date.now() / 1000) * 1000 + claimed.claimWindowMinutes * 60_000)
+        : null;
+      const replyMarkup = { inline_keyboard: [[{ text: claimed.claimButtonText, url: claimUrl }]] };
+      let messageId: number | undefined;
+      let albumMessageIds: number[] | undefined;
       if (!claimed.gallerySent && claimed.galleryMedia.length) {
+        const album = claimed.galleryMedia.length > 1;
+        const caption = formatDropCaption(claimed.announcement, claimUrl, album ? claimed.claimButtonText : undefined, expiresAt);
         const media = await Promise.all(claimed.galleryMedia.map(async (item) => {
           const file = await readUpload(item, item.mediaType);
-          return { mediaType: item.mediaType, buffer: file.buffer, filename: item.fileName, mimeType: file.mimeType };
+          const videoOptions = item.mediaType === "video" ? {
+            ...item.videoMetadata,
+            supports_streaming: file.mimeType === "video/mp4" && isFastStartMp4(file.buffer) ? true as const : undefined,
+          } : undefined;
+          return { mediaType: item.mediaType, buffer: file.buffer, filename: item.fileName, mimeType: file.mimeType, videoOptions };
         }));
-        const result = media.length === 1
-          ? await tgSendMediaBuffer(claimed.channelChatId, media[0].mediaType, media[0].buffer, media[0].filename, media[0].mimeType)
-          : await tgSendMediaGroupBuffer(claimed.channelChatId, media);
-        if (!result.ok) throw new Error(result.error || "Telegram could not send the announcement media.");
-        await db.update(telegramFreeDrops).set({ gallerySent: true, updatedAt: new Date() }).where(eq(telegramFreeDrops.id, claimed.id));
+        const [first, ...rest] = media;
+        if (album) {
+          const sent = await tgSendMediaGroupBuffer(claimed.channelChatId, [{ ...first, caption }, ...rest]);
+          if (!sent.ok) throw new Error(sent.error || "Telegram could not publish the album.");
+          messageId = sent.result?.[0]?.message_id;
+          albumMessageIds = (sent.result ?? []).map((item) => item.message_id);
+        } else {
+          const sent = await tgSendMediaBuffer(claimed.channelChatId, first.mediaType, first.buffer, first.filename, first.mimeType,
+            caption, { reply_markup: replyMarkup, validatedHtmlCaption: true, videoOptions: first.videoOptions });
+          if (!sent.ok) throw new Error(sent.error || "Telegram could not publish the attached post.");
+          messageId = sent.result?.message_id;
+        }
+      } else {
+        // A legacy draft may already have sent its media before a failed announcement.
+        const content = formatDropAnnouncement(claimed.announcement, claimUrl, expiresAt);
+        const sent = await tgSendMessage(claimed.channelChatId, content, { reply_markup: replyMarkup });
+        if (!sent.ok) throw new Error(sent.error || "Telegram could not publish the announcement.");
+        messageId = sent.result?.message_id;
       }
-      const sent = await tgSendMessage(claimed.channelChatId, content, {
-        reply_markup: { inline_keyboard: [[{ text: claimed.claimButtonText, url: claimUrl }]] },
-      });
-      if (!sent.ok) throw new Error(sent.error || "Telegram could not publish the announcement.");
       announcementSent = true;
+      const ids = albumMessageIds ?? (messageId ? [messageId] : []);
+      const expectedCount = albumMessageIds ? claimed.galleryMedia.length : 1;
+      const publishedMessageIds = !claimed.gallerySent && new Set(ids).size === expectedCount && ids.every((id) => Number.isInteger(id) && id > 0) ? ids : null;
       const [drop] = await db.update(telegramFreeDrops).set({
-        status: "published", announcementMessageId: sent.result?.message_id,
+        status: "published", announcementMessageId: messageId, publishedMessageIds, gallerySent: claimed.galleryMedia.length > 0 || claimed.gallerySent, expiresAt,
         channelUsername: channel.username, channelTitle: channel.title || claimed.channelTitle, updatedAt: new Date(),
       }).where(eq(telegramFreeDrops.id, claimed.id)).returning();
       return NextResponse.json({ drop });

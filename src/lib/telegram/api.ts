@@ -316,6 +316,8 @@ export async function tgAnswerCallbackQuery(
   );
 }
 
+type TelegramVideoOptions = { width?: number; height?: number; duration?: number; supports_streaming?: true };
+
 export async function tgSendMediaBuffer(
   chatId: number | string,
   mediaType: "photo" | "video" | "document",
@@ -327,7 +329,9 @@ export async function tgSendMediaBuffer(
     reply_markup?: InlineKeyboardMarkup;
     disable_notification?: boolean;
     plainCaption?: boolean;
+    validatedHtmlCaption?: boolean;
     protectContent?: boolean;
+    videoOptions?: TelegramVideoOptions;
   },
   options?: TelegramApiOptions
 ): Promise<{
@@ -357,8 +361,13 @@ export async function tgSendMediaBuffer(
     filename
   );
   if (caption) {
-    form.append("caption", caption.slice(0, 1024));
+    form.append("caption", extra?.validatedHtmlCaption ? caption : caption.slice(0, 1024));
     if (!extra?.plainCaption) form.append("parse_mode", "HTML");
+  }
+  if (mediaType === "video" && extra?.videoOptions) {
+    for (const [key, value] of Object.entries(extra.videoOptions)) {
+      if (value !== undefined) form.append(key, String(value));
+    }
   }
   if (extra?.protectContent) form.append("protect_content", "true");
   if (extra?.disable_notification !== undefined) {
@@ -406,7 +415,7 @@ export async function tgSendMediaBuffer(
 
 export async function tgSendMediaGroupBuffer(
   chatId: number | string,
-  items: Array<{ mediaType: "photo" | "video"; buffer: Buffer; filename: string; mimeType: string }>,
+  items: Array<{ mediaType: "photo" | "video"; buffer: Buffer; filename: string; mimeType: string; caption?: string; videoOptions?: TelegramVideoOptions }>,
   options?: TelegramApiOptions
 ): Promise<{ ok: boolean; result?: TelegramMessage[]; error?: string }> {
   const token = getBotToken();
@@ -418,6 +427,8 @@ export async function tgSendMediaGroupBuffer(
   form.append("media", JSON.stringify(items.map((item, index) => ({
     type: item.mediaType,
     media: `attach://file${index}`,
+    ...(item.caption ? { caption: item.caption, parse_mode: "HTML" } : {}),
+    ...(item.mediaType === "video" ? item.videoOptions : undefined),
   }))));
   items.forEach((item, index) => form.append(
     `file${index}`,

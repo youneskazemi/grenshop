@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
-import { saveChannelMediaBuffer } from "@/lib/telegram/channel-media";
+import { deleteChannelMediaIfUnused, isValidSafeMediaFilename, saveChannelMediaBuffer } from "@/lib/telegram/channel-media";
 
 export const dynamic = "force-dynamic";
 
-export async function POST(request: NextRequest) {
+async function requireUploadAdmin() {
   const session = await getServerSession();
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -12,6 +12,12 @@ export async function POST(request: NextRequest) {
   if (session.user.role !== "admin") {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
+  return null;
+}
+
+export async function POST(request: NextRequest) {
+  const denied = await requireUploadAdmin();
+  if (denied) return denied;
 
   try {
     const formData = await request.formData();
@@ -45,4 +51,18 @@ export async function POST(request: NextRequest) {
       error instanceof Error ? error.message : "Failed to upload media";
     return NextResponse.json({ error: message }, { status: 400 });
   }
+}
+
+export async function DELETE(request: NextRequest) {
+  const denied = await requireUploadAdmin();
+  if (denied) return denied;
+  if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+    return NextResponse.json({ error: "Send the upload identifier as JSON." }, { status: 415 });
+  }
+  const body = await request.json().catch(() => null);
+  if (typeof body?.filePath !== "string" || !isValidSafeMediaFilename(body.filePath)) {
+    return NextResponse.json({ error: "Invalid upload identifier." }, { status: 400 });
+  }
+  await deleteChannelMediaIfUnused(body.filePath);
+  return new NextResponse(null, { status: 204 });
 }

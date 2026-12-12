@@ -9,6 +9,7 @@ import {
 } from "drizzle-orm/pg-core";
 import type { AppLocale } from "@/i18n/routing";
 import type { RequiredChannel } from "@/lib/telegram/channel-types";
+import type { DropVideoMetadata } from "@/lib/telegram/free-drop-types";
 
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
@@ -467,6 +468,7 @@ export interface TelegramFreeDropMedia {
   fileName: string;
   fileMimeType: string;
   fileSizeBytes: number;
+  videoMetadata?: DropVideoMetadata;
 }
 
 export const telegramFreeDrops = pgTable("telegram_free_drops", {
@@ -485,8 +487,11 @@ export const telegramFreeDrops = pgTable("telegram_free_drops", {
   fileSizeBytes: integer("file_size_bytes").notNull(),
   galleryMedia: jsonb("gallery_media").$type<TelegramFreeDropMedia[]>().notNull().default([]),
   gallerySent: boolean("gallery_sent").notNull().default(false),
+  claimWindowMinutes: integer("claim_window_minutes"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
   announcementMessageId: integer("announcement_message_id"),
-  status: text("status").$type<"draft" | "publishing" | "published" | "paused">().notNull().default("draft"),
+  publishedMessageIds: jsonb("published_message_ids").$type<number[]>(),
+  status: text("status").$type<"draft" | "publishing" | "published" | "paused" | "deleting">().notNull().default("draft"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

@@ -67,7 +67,7 @@ import {
   SUPPORTED_BOT_LOCALES,
 } from "../src/lib/telegram/i18n";
 import { verifyTelegramWebhookSecret } from "../src/lib/telegram/api";
-import { formatDropAnnouncement, getDropClaimUrl } from "../src/lib/telegram/free-drop-types";
+import { formatDropAnnouncement, formatDropCaption, formatDropText, getDropCaptionLength, getDropChannelMessageIds, getDropClaimUrl } from "../src/lib/telegram/free-drop-types";
 import { handleTelegramUpdate } from "../src/lib/telegram/bot";
 import { normalizeRequiredChannel } from "../src/lib/telegram/channel-types";
 import { verifyRequiredChannelAccess } from "../src/lib/telegram/required-channels";
@@ -142,6 +142,20 @@ async function runTests() {
   assert.equal(claimUrl, "https://t.me/grenshopify_bot?start=drop_b7f9ca09-5206-4938-83ee-445baa7d771f");
   assert.equal(formatDropAnnouncement("**Free** & <raw> *kit* `code`", claimUrl), `<b>Free</b> &amp; &lt;raw&gt; <i>kit</i> <code>code</code>\n\n${claimUrl}`);
   assert.throws(() => formatDropAnnouncement("&".repeat(900), claimUrl), /Shorten the announcement/);
+  assert.equal(formatDropText("**Start** *here* `run` __new__ ~~old~~ <raw> &"), "<b>Start</b> <i>here</i> <code>run</code> <u>new</u> <s>old</s> &lt;raw&gt; &amp;");
+  assert.equal(formatDropCaption("**Free** & <raw>", claimUrl), `<b>Free</b> &amp; &lt;raw&gt;\n\n${claimUrl}`);
+  assert.equal(formatDropCaption("**Free**", claimUrl, "Claim <kit>"), `<b>Free</b>\n\n<a href="${claimUrl}">Claim &lt;kit&gt;</a>`);
+  const longestCaption = "&".repeat(1024 - claimUrl.length - 2);
+  assert.equal(getDropCaptionLength(`**${longestCaption}**`, claimUrl), 1024);
+  assert.ok(formatDropCaption(`**${longestCaption}**`, claimUrl).includes("&amp;"));
+  assert.throws(() => formatDropCaption(`${longestCaption}x`, claimUrl), /1,024 characters/);
+  const deadline = new Date("2030-01-02T03:04:00Z");
+  assert.match(formatDropCaption("**Free**", claimUrl, "Claim", deadline), /<tg-time unix="1893553440" format="r">2030-01-02 03:04 UTC<\/tg-time>/);
+  assert.throws(() => formatDropCaption(longestCaption, claimUrl, undefined, deadline), /1,024 characters/);
+  assert.deepEqual(getDropChannelMessageIds({ status: "published", gallerySent: true, announcementMessageId: 10, publishedMessageIds: [10, 11] }), [10, 11]);
+  assert.equal(getDropChannelMessageIds({ status: "published", gallerySent: true, announcementMessageId: 10 }), null);
+  assert.deepEqual(getDropChannelMessageIds({ status: "published", gallerySent: false, announcementMessageId: 10 }), [10]);
+  assert.deepEqual(getDropChannelMessageIds({ status: "draft", gallerySent: false, announcementMessageId: null }), []);
   // Prevent sections 1-9 from sending real Telegram DMs or background syncs during automated tests.
   const prevTelegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
   const prevAdminTelegramIds = process.env.ADMIN_TELEGRAM_IDS;

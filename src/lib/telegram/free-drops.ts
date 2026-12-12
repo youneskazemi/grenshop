@@ -1,11 +1,10 @@
-import { eq } from "drizzle-orm";
+import { and, eq, gt, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import { telegramFreeDrops } from "@/db/schema";
 import { callTelegramApi, tgSendMediaBuffer, tgSendMessage, type TelegramApiOptions } from "@/lib/telegram/api";
 import { readChannelMediaFile } from "@/lib/telegram/channel-media";
-import { FREE_DROP_ID } from "@/lib/telegram/free-drop-types";
+import { formatDropText, FREE_DROP_ID } from "@/lib/telegram/free-drop-types";
 import type { BotLocale } from "@/lib/telegram/i18n";
-import { escapeTelegramHtml } from "@/lib/telegram/notify";
 
 const messages: Record<BotLocale, [string, string, string, string]> = {
   en: ["This free drop isn’t available right now.", "We couldn’t verify your channel membership. Try again in a moment.", "This download is temporarily unavailable.", "The download didn’t send. Open the claim link again to retry."],
@@ -32,7 +31,7 @@ export async function claimFreeDrop({ id, userId, chatId, locale, joinLabel, con
   const [unavailable, verifyFailed, missingFile, sendFailed] = messages[locale];
   const [drop] = FREE_DROP_ID.test(id) ? await db.select().from(telegramFreeDrops)
     .where(eq(telegramFreeDrops.id, id)).limit(1) : [];
-  if (!drop || drop.status !== "published") {
+  if (!drop || drop.status !== "published" || (drop.expiresAt && drop.expiresAt.getTime() <= Date.now())) {
     return tgSendMessage(chatId, unavailable, undefined, opts);
   }
   const membership = await callTelegramApi<{ status: string }>(
@@ -40,8 +39,10 @@ export async function claimFreeDrop({ id, userId, chatId, locale, joinLabel, con
   );
   const retry = { text: confirmLabel, callback_data: `drop:${id}` };
   const status = membership.ok ? membership.result?.status : undefined;
+  const title = formatDropText(drop.title);
+  const description = formatDropText(drop.preview);
   if (status === "left" || status === "kicked") {
-    return tgSendMessage(chatId, `<b>${escapeTelegramHtml(drop.title)}</b>\n${escapeTelegramHtml(drop.preview)}`, {
+    return tgSendMessage(chatId, `${title}\n${description}`, {
       reply_markup: { inline_keyboard: [
         [{ text: joinLabel(drop.channelTitle), url: `https://t.me/${drop.channelUsername}` }],
         [retry],
@@ -57,8 +58,14 @@ export async function claimFreeDrop({ id, userId, chatId, locale, joinLabel, con
   if (!file || file.buffer.length !== drop.fileSizeBytes) {
     return tgSendMessage(chatId, missingFile, undefined, opts);
   }
+  const [stillOpen] = await db.select({ id: telegramFreeDrops.id }).from(telegramFreeDrops).where(and(
+    eq(telegramFreeDrops.id, drop.id), eq(telegramFreeDrops.status, "published"),
+    or(isNull(telegramFreeDrops.expiresAt), gt(telegramFreeDrops.expiresAt, new Date())),
+  )).limit(1);
+  if (!stillOpen) return tgSendMessage(chatId, unavailable, undefined, opts);
+
   const sent = await tgSendMediaBuffer(chatId, "document", file.buffer, drop.fileName, file.mimeType,
-    `${drop.title}\n\n${drop.preview}`, { plainCaption: true, protectContent: true }, opts);
+    `${title}\n\n${description}`, { validatedHtmlCaption: true, protectContent: true }, opts);
   if (!sent.ok) {
     await tgSendMessage(chatId, sendFailed, undefined, opts);
   }
